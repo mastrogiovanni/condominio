@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: condominio
+      POSTGRES_DB: condominio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-condominio-db-locale}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U condominio -d condominio"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    # Nessuna porta pubblicata: il database è raggiungibile solo dal bot
+
+  bot:
+    build: .
+    restart: unless-stopped
+    init: true # raccoglie i processi figli (Pi, ponte WhatsApp)
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
+      DASHBOARD_PORT: "8080" # porta interna: quella esterna è sotto, in "ports"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini
+      - "127.0.0.1:${DASHBOARD_PORT:-8088}:8080"
+    volumes:
+      - ./documenti:/app/documenti:ro
+      - pi-agent:/data/pi-agent
+      - whatsapp-auth:/data/whatsapp-auth
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  db-data:
+  pi-agent:
+  whatsapp-auth:

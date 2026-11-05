@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistente del Condominio</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f4; --panel: #ffffff; --ink: #1c2321; --muted: #5f6b67; --line: #dfe3e0;
+    --accent: #0b7a5b; --accent-soft: #e0f2ec; --warn: #8a5a00; --warn-soft: #fbf0d9;
+    --err: #a8321f; --err-soft: #fae6e2; --bubble: #eef0ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141817; --panel: #1d2221; --ink: #e8ecea; --muted: #9aa5a1; --line: #2f3634;
+      --accent: #4cc9a4; --accent-soft: #17352c; --warn: #e7b95c; --warn-soft: #3a2f15;
+      --err: #f08d7b; --err-soft: #3d1f1a; --bubble: #272d2b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 860px; margin: auto; padding: 14px 20px; display: flex; flex-wrap: wrap;
+         gap: 4px 16px; align-items: baseline; justify-content: space-between; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  #conn { color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 2px 18px; }
+  #conn b { font-weight: 600; }
+  #conn b.open { color: var(--accent); }
+  #conn b.error { color: var(--err); }
+  main { max-width: 860px; margin: auto; padding: 20px; }
+  [hidden] { display: none !important; }
+
+  .pair { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 28px; margin-bottom: 20px;
+          display: flex; flex-wrap: wrap; gap: 28px; align-items: center; justify-content: center; }
+  .qrbox { width: 288px; height: 288px; display: grid; place-items: center; background: #fff;
+           border-radius: 8px; color: #5f6b67; text-align: center; padding: 12px; }
+  .qrbox img { width: 100%; height: 100%; display: block; }
+  .pair ol { margin: 8px 0 0; padding-left: 20px; }
+  .pair li { margin-bottom: 6px; }
+  .pair h2 { margin: 0; font-size: 19px; }
+  .pair .steps { flex: 1 1 280px; max-width: 420px; }
+  .note { color: var(--muted); font-size: 13.5px; margin: 12px 0 0; }
+
+  .banner { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 10px 14px;
+            margin-bottom: 16px; font-size: 14px; }
+  .banner code { font-size: 13px; }
+  .empty { color: var(--muted); text-align: center; padding: 48px 0; }
+
+  article { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+            padding: 14px 16px; margin-bottom: 12px; }
+  .head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 13.5px; margin-bottom: 10px; }
+  .who { font-weight: 600; font-size: 14.5px; }
+  .num, .time { color: var(--muted); }
+  .time { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .chip { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 9px; background: var(--bubble); color: var(--muted); }
+  .chip.answered { background: var(--accent-soft); color: var(--accent); }
+  .chip.processing, .chip.blocked, .chip.rate_limited, .chip.rejected { background: var(--warn-soft); color: var(--warn); }
+  .chip.error { background: var(--err-soft); color: var(--err); }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 8px; padding: 8px 12px; }
+  .q { background: var(--bubble); max-height: 240px; overflow-y: auto; }
+  .a { background: var(--accent-soft); margin-top: 8px; }
+  .hidden-text { color: var(--muted); font-size: 14px; }
+  .err { color: var(--err); font-size: 13.5px; margin-top: 8px; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: 12.5px; margin-top: 8px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Assistente del Condominio</h1>
+    <div id="conn">Connessione in corso…</div>
+  </div>
+</header>
+<main>
+  <section id="offline" class="pair" hidden>
+    <div class="qrbox" id="qr"></div>
+    <div class="steps">
+      <h2>Collega WhatsApp</h2>
+      <ol>
+        <li>Apri WhatsApp sul telefono del numero da usare.</li>
+        <li>Vai su <b>Impostazioni → Dispositivi collegati</b>.</li>
+        <li>Tocca <b>Collega un dispositivo</b> e inquadra il codice.</li>
+      </ol>
+      <p class="note">Il codice si rinnova da solo ogni 20 secondi circa. Il bot Telegram non ne ha bisogno: si collega da solo con il suo token.</p>
+    </div>
+  </section>
+
+  <section id="online" hidden>
+    <div id="allowlist" class="banner" hidden>
+      Nessun numero WhatsApp è autorizzato, quindi il bot non risponde a nessuno. Aggiungi i numeri a
+      <code>WHATSAPP_ALLOWED_SENDERS</code> in <code>.env</code> e riavvia il bot.
+    </div>
+    <div id="nodb" class="banner" hidden>
+      Il database non è collegato: i messaggi non vengono salvati. Controlla i log del bot.
+    </div>
+    <div id="list"></div>
+  </section>
+</main>
+
+<script>
+const STATUS_LABEL = {
+  processing: 'In analisi…',
+  answered: 'Risposto',
+  error: 'Errore',
+  blocked: 'Non autorizzato',
+  rate_limited: 'Limite di frequenza',
+  rejected: 'Rifiutato',
+};
+const $ = (id) => document.getElementById(id);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text; // mai innerHTML: i messaggi arrivano da estranei
+  return node;
+}
+
+const dateFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'medium' });
+
+function metaLine(m) {
+  const parts = [];
+  if (m.replied_at && m.status !== 'blocked') {
+    const secs = (new Date(m.replied_at) - new Date(m.received_at)) / 1000;
+    parts.push(`${secs.toFixed(1)} s`);
+  }
+  if (m.model) parts.push(m.model);
+  if (m.tokens_in != null) parts.push(`token ${m.tokens_in}/${m.tokens_out}`);
+  if (m.cost != null) parts.push(`$${m.cost.toFixed(4)}`);
+  return parts.join(' · ');
+}
+
+function renderMessage(m) {
+  const card = el('article');
+
+  const head = el('div', 'head');
+  head.append(el('span', 'who', m.sender_name || m.sender || 'Sconosciuto'));
+  if (m.sender && m.sender_name) head.append(el('span', 'num', m.sender));
+  head.append(el('span', 'chip', m.channel === 'whatsapp' ? 'WhatsApp' : 'Telegram'));
+  head.append(el('span', `chip ${m.status}`, STATUS_LABEL[m.status] || m.status));
+  head.append(el('span', 'time', dateFmt.format(new Date(m.received_at))));
+  card.append(head);
+
+  if (m.text !== null) card.append(el('div', 'text q', m.text));
+  else card.append(el('div', 'hidden-text', 'Testo non salvato: il mittente non è autorizzato.'));
+
+  if (m.tools.length) card.append(el('div', 'meta', `Consultati: ${m.tools.join(', ')}`));
+  if (m.reply) card.append(el('div', 'text a', m.reply));
+  if (m.error) card.append(el('div', 'err', m.error));
+
+  const meta = metaLine(m);
+  if (meta) card.append(el('div', 'meta', meta));
+  return card;
+}
+
+let lastMessages = null;
+
+async function refreshMessages() {
+  const res = await fetch('/api/messages');
+  if (!res.ok) return;
+  const body = await res.text();
+  if (body === lastMessages) return; // non ridisegnare: conserva scorrimento e selezione del testo
+  lastMessages = body;
+  const messages = JSON.parse(body);
+  const list = $('list');
+  if (messages.length) list.replaceChildren(...messages.map(renderMessage));
+  else list.replaceChildren(el('div', 'empty', 'Nessun messaggio ricevuto finora.'));
+}
+
+const WHATSAPP_LABEL = { open: 'collegato', qr: 'da collegare', connecting: 'connessione in corso', disabled: 'spento' };
+const TELEGRAM_LABEL = { open: 'collegato', connecting: 'connessione in corso', error: 'token non valido', disabled: 'spento' };
+
+function channel(name, state, label, detail) {
+  const line = el('span', '', `${name}: `);
+  line.append(el('b', state, label));
+  if (detail) line.append(` · ${detail}`);
+  return line;
+}
+
+function renderQr(qr, state) {
+  const box = $('qr');
+  if (qr) {
+    let img = box.querySelector('img');
+    if (!img) {
+      img = el('img');
+      img.alt = 'QR code per collegare WhatsApp';
+      box.replaceChildren(img);
+    }
+    img.src = qr;
+  } else {
+    box.replaceChildren(state === 'disabled'
+      ? 'WhatsApp non è attivo su questa installazione.'
+      : 'Generazione del codice in corso…');
+  }
+}
+
+async function refresh() {
+  const res = await fetch('/api/status');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const s = await res.json();
+  const whatsappOn = s.state === 'open';
+  const anyOn = whatsappOn || s.telegram.state === 'open';
+
+  $('conn').replaceChildren(
+    channel('Telegram', s.telegram.state, TELEGRAM_LABEL[s.telegram.state], s.telegram.username && `@${s.telegram.username}`),
+    channel('WhatsApp', s.state, WHATSAPP_LABEL[s.state], s.me),
+  );
+
+  $('offline').hidden = whatsappOn;
+  if (!whatsappOn) renderQr(s.qr, s.state);
+
+  // I messaggi non dipendono dal QR: Telegram può già riceverne prima di collegare WhatsApp
+  $('online').hidden = !anyOn;
+  $('allowlist').hidden = !whatsappOn || s.allowlist_configured;
+  $('nodb').hidden = !anyOn || s.database;
+  if (anyOn) await refreshMessages();
+}
+
+async function loop() {
+  try {
+    await refresh();
+  } catch {
+    $('conn').textContent = 'Bot non raggiungibile: nuovo tentativo…';
+  }
+  setTimeout(loop, 2000);
+}
+loop();
+</script>
+</body>
+</html>

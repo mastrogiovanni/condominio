@@ -1,0 +1,15 @@
+# Allowlist: nell'immagine entra solo ciò che è elencato qui sotto.
+# Restano fuori .env, credentials_backup.env, whatsapp-echo/auth, .pi-agent e documenti/ (montata a runtime).
+*
+!pyproject.toml
+!uv.lock
+!bot.py
+!security.py
+!store.py
+!whatsapp.py
+!dashboard.py
+!web
+!harness
+!whatsapp-bridge/package.json
+!whatsapp-bridge/package-lock.json
+!whatsapp-bridge/bridge.js

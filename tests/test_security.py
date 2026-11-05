@@ -1,0 +1,75 @@
+"""Test dei controlli lato bot. Esecuzione: ./tests/run.sh"""
+import os
+import unittest
+from unittest import mock
+
+
+class TestSecurity(unittest.TestCase):
+    def test_sanitize(self):
+        from security import sanitize_input
+        self.assertEqual(sanitize_input("  ciao  ")[0], "ciao")
+        self.assertEqual(sanitize_input("x" * 5000), (None, "messaggio troppo lungo"))
+        self.assertEqual(sanitize_input("   "), (None, "messaggio vuoto"))
+        # caratteri invisibili rimossi
+        self.assertEqual(sanitize_input("ci​ao\u0007")[0], "ciao")
+        # comandi Pi neutralizzati
+        self.assertTrue(sanitize_input("/skill:avvisi")[0].startswith("Messaggio del condomino:"))
+        self.assertTrue(sanitize_input("!ls")[0].startswith("Messaggio del condomino:"))
+
+    def test_rate_limit(self):
+        with mock.patch.dict(os.environ, {"RATE_LIMIT_MESSAGES": "3", "RATE_LIMIT_DAILY": "100"}):
+            from security import RateLimiter
+            rl = RateLimiter()
+        self.assertEqual([rl.check(1) for _ in range(4)], [None, None, None, "troppi messaggi ravvicinati"])
+        self.assertIsNone(rl.check(2))  # utenti indipendenti
+
+    def test_access(self):
+        from security import AccessControl
+        with mock.patch.dict(os.environ, {"ALLOWED_USER_IDS": "10, 20", "ALLOWED_CHAT_IDS": "-500"}):
+            ac = AccessControl()
+        self.assertTrue(ac.is_allowed(10, 99))
+        self.assertTrue(ac.is_allowed(77, -500))
+        self.assertFalse(ac.is_allowed(77, 99))
+
+    def test_whatsapp_access(self):
+        from security import WhatsAppAccess
+        with mock.patch.dict(os.environ, {"WHATSAPP_ALLOWED_SENDERS": ""}):
+            ac = WhatsAppAccess()
+        self.assertFalse(ac.configured)            # vuota = nessuno, non "tutti"
+        self.assertFalse(ac.is_allowed("393331234567"))
+        self.assertFalse(ac.is_allowed(""))
+        with mock.patch.dict(os.environ, {"WHATSAPP_ALLOWED_SENDERS": "+39 333 1234567, 393407654321"}):
+            ac = WhatsAppAccess()
+        self.assertTrue(ac.is_allowed("393331234567"))
+        self.assertTrue(ac.is_allowed("393407654321"))
+        self.assertFalse(ac.is_allowed("393330000000"))
+        with mock.patch.dict(os.environ, {"WHATSAPP_ALLOWED_SENDERS": "*"}):
+            self.assertTrue(WhatsAppAccess().is_allowed("393330000000"))
+
+    def test_output_filter(self):
+        from security import OutputFilter
+        with mock.patch.dict(os.environ, {"FAKE_API_KEY": "sk-segretissimo-123"}):
+            f = OutputFilter("/srv/condominio")
+        out = f.apply("chiave sk-segretissimo-123 in /srv/condominio/.env")
+        self.assertNotIn("sk-segretissimo-123", out)
+        self.assertNotIn("/srv/condominio", out)
+
+    def test_pi_env_and_command(self):
+        with mock.patch.dict(os.environ, {"BOT_API_KEY": "telegram-token", "OPENROUTER_API_KEY": "or-key",
+                                          "AWS_SECRET_ACCESS_KEY": "aws"}):
+            import bot
+            env = bot._pi_env()
+        self.assertNotIn("BOT_API_KEY", env)            # il token Telegram non arriva a Pi
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)  # né altre credenziali del sistema
+        self.assertEqual(env["OPENROUTER_API_KEY"], "or-key")
+        cmd = bot.PiSession(1).build_command()
+        for flag in ("--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates"):
+            self.assertIn(flag, cmd)
+        tools = cmd[cmd.index("--tools") + 1].split(",")
+        self.assertEqual(set(tools), {"read", "elenca_documenti", "cerca_documenti", "leggi_documento"})
+        # sessioni separate per chat
+        self.assertNotEqual(bot.PiSession(1).session_dir, bot.PiSession(2).session_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()

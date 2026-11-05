@@ -1,0 +1,9 @@
+{
+  "allowedSenders": ["393331234567", "393407654321"],
+  "allowAll": true,
+  "replyInGroups": false,
+  "echoMedia": true,
+  "replyDelayMs": 1500,
+  "pairingPhone": "",
+  "logLevel": "info"
+}
