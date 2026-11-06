@@ -1,49 +1,71 @@
-# Bot del condominio: Python (bot, interfaccia web, server MCP CedHouse), Node (ponte WhatsApp, Pi).
-FROM node:22-bookworm-slim
+# Un'immagine per servizio, da un unico Dockerfile (compose.yaml sceglie il target):
+#   core       Pi + harness + server MCP CedHouse + dashboard
+#   whatsapp   ponte Baileys (Node) + bot Python
+#   telegram   bot Python
+#   web        chat web (PWA) Python
+# Tutte partono dalla stessa base (Node + Python con uv): i livelli comuni sono condivisi.
 
-# Stessa versione di Pi con cui l'harness è stato provato
-ARG PI_VERSION=1.4.0
-
+FROM node:22-bookworm-slim AS base
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_LINK_MODE=copy \
-    UV_NO_CACHE=1
-
-RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
-
+    UV_NO_CACHE=1 \
+    HOME=/home/node \
+    LANG=C.UTF-8 \
+    TZ=Europe/Rome \
+    PYTHONUNBUFFERED=1
 WORKDIR /app
-
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --python 3.12
+# Codice comune a tutti i servizi
+COPY config.py bus.py security.py ./
 
+# --- Core ----------------------------------------------------------------------
+FROM base AS core
+# Stessa versione di Pi con cui l'harness è stato provato
+ARG PI_VERSION=1.4.0
+RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
 # Server MCP del portale CedHouse: Pi lo avvia (harness/cedhouse.ts) come /app/mcp/.venv/bin/cedhouse-mcp
 COPY mcp/pyproject.toml mcp/uv.lock mcp/README.md mcp/
 RUN cd mcp && uv sync --frozen --no-dev --no-install-project --python 3.12
 COPY mcp/src mcp/src
 RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/python -c "import cedhouse_mcp.server"
+COPY core.py pi_harness.py store.py dashboard.py ./
+COPY web web
+COPY harness harness
+# Punti di montaggio: i volumi nominati ereditano il proprietario da qui
+RUN mkdir -p documenti /data/pi-agent && chown -R node:node /data
+ENV PI_CODING_AGENT_DIR=/data/pi-agent \
+    DASHBOARD_PORT=8080 \
+    CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp
+USER node
+EXPOSE 8080
+CMD ["/app/.venv/bin/python", "core.py"]
 
+# --- Bot WhatsApp --------------------------------------------------------------
+FROM base AS whatsapp
 COPY whatsapp-bridge/package.json whatsapp-bridge/package-lock.json whatsapp-bridge/
 RUN cd whatsapp-bridge && npm ci --omit=dev
-
-COPY bot.py security.py store.py whatsapp.py dashboard.py webchat.py ./
-COPY web web
-COPY webchat webchat
-COPY harness harness
 COPY whatsapp-bridge/bridge.js whatsapp-bridge/
-
-# Punti di montaggio: i volumi nominati ereditano il proprietario da qui
-RUN mkdir -p documenti /data/pi-agent /data/whatsapp-auth && chown -R node:node /data
-
-ENV HOME=/home/node \
-    LANG=C.UTF-8 \
-    TZ=Europe/Rome \
-    PYTHONUNBUFFERED=1 \
-    PI_CODING_AGENT_DIR=/data/pi-agent \
-    WHATSAPP_AUTH_DIR=/data/whatsapp-auth \
-    DASHBOARD_PORT=8080 \
-    WEBCHAT_PORT=8081 \
-    CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp
-
+COPY channel.py whatsapp.py bot_whatsapp.py ./
+RUN mkdir -p /data/whatsapp-auth && chown -R node:node /data
+ENV WHATSAPP_AUTH_DIR=/data/whatsapp-auth
 USER node
-EXPOSE 8080 8081
-CMD ["/app/.venv/bin/python", "bot.py"]
+CMD ["/app/.venv/bin/python", "bot_whatsapp.py"]
+
+# --- Bot Telegram --------------------------------------------------------------
+FROM base AS telegram
+COPY channel.py bot_telegram.py ./
+USER node
+CMD ["/app/.venv/bin/python", "bot_telegram.py"]
+
+# --- Chat web ------------------------------------------------------------------
+FROM base AS web
+COPY channel.py webchat.py bot_web.py ./
+COPY webchat webchat
+RUN mkdir -p /data/webchat && chown -R node:node /data
+ENV WEBCHAT_DATA_DIR=/data/webchat \
+    WEBCHAT_PORT=8081
+USER node
+EXPOSE 8081
+CMD ["/app/.venv/bin/python", "bot_web.py"]

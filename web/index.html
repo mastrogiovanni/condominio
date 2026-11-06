@@ -129,6 +129,7 @@ function metaLine(m) {
   if (m.model) parts.push(m.model);
   if (m.tokens_in != null) parts.push(`token ${m.tokens_in}/${m.tokens_out}`);
   if (m.cost != null) parts.push(`$${m.cost.toFixed(4)}`);
+  if (m.attempts > 1) parts.push(`${m.attempts} tentativi`);
   return parts.join(' · ');
 }
 
@@ -151,6 +152,8 @@ function renderMessage(m) {
   if (m.tools.length) card.append(el('div', 'meta', `Consultati: ${m.tools.join(', ')}`));
   if (m.reply) card.append(el('div', 'text a', m.reply));
   if (m.error) card.append(el('div', 'err', m.error));
+  if (m.delivery_error) card.append(el('div', 'err', `Consegna non riuscita: ${m.delivery_error}`));
+  else if (m.reply && m.msg_id && !m.delivered_at) card.append(el('div', 'meta', 'Risposta in coda, non ancora consegnata'));
 
   const meta = metaLine(m);
   if (meta) card.append(el('div', 'meta', meta));

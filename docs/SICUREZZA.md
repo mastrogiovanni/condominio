@@ -10,14 +10,19 @@ non ci affidiamo al prompt: anche se il modello venisse manipolato ("ignora le i
 gli strumenti per fare danni.
 
 ```
-Telegram/WhatsApp/web ──► bot.py + security.py ──► Pi (processo per chat) ──► harness/guard.ts ──► documenti/
-                      1 accessi                 4 flag di avvio            6 allowlist strumenti
-                      2 limite frequenza        5 ambiente ristretto       7 confinamento percorsi
-                      3 validazione input       9 sessioni isolate         8 input/risultati
-                     10 filtro output
+Telegram/WhatsApp/web ──► bot_*.py ──► coda ──► core.py + security.py ──► Pi (processo per chat) ──► harness/guard.ts ──► documenti/
+                         1 accessi    0 container   2 limite frequenza   4 flag di avvio            6 allowlist strumenti
+                                        separati    3 validazione input  5 ambiente ristretto       7 confinamento percorsi
+                                                   10 filtro output      9 sessioni isolate         8 input/risultati
 ```
 
 ## Strati
+
+Strato 0, `compose.yaml`: ogni bot ha il suo container e riceve **solo** le variabili del proprio
+canale (token Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali
+CedHouse e password del database arrivano solo al core; il database è raggiungibile solo dal core.
+NATS non ha porte pubblicate. Il core non si fida di ciò che arriva dalla coda: messaggi malformati
+o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono scartati.
 
 | # | Dove | Cosa fa | Contro cosa protegge |
 |---|---|---|---|
@@ -25,13 +30,13 @@ Telegram/WhatsApp/web ──► bot.py + security.py ──► Pi (processo per 
 | 1b | `webchat.py` | Chat web: cookie casuale firmato (HMAC, `HttpOnly`, `SameSite=Strict`), codice d'accesso opzionale `WEBCHAT_ACCESS_CODE` con blocco dopo 10 tentativi errati per IP; ogni cookie vede solo la propria conversazione; solo richieste JSON (niente CSRF da form); server separato dall'interfaccia di amministrazione | Lettura delle conversazioni altrui, uso da parte di estranei |
 | 2 | `security.py` `RateLimiter` | Max `RATE_LIMIT_MESSAGES` ogni `RATE_LIMIT_WINDOW` s e `RATE_LIMIT_DAILY` al giorno per utente | Abuso, spam, esaurimento del budget API |
 | 3 | `security.py` `sanitize_input` | Lunghezza max (`MAX_MESSAGE_CHARS`), rimozione caratteri invisibili, neutralizzazione di `/…` e `!…` | Istruzioni nascoste, comandi Pi (`/skill:`, template) |
-| 4 | `bot.py` `build_command` | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`, poi carica **solo** `guard.ts`, le skill in `harness/skills` e `harness/system.md`; `--tools` con allowlist | Estensioni/skill/AGENTS.md esterni, tool bash/write/edit |
-| 5 | `bot.py` `_pi_env` | Pi riceve solo `PATH`, `HOME`, `LANG`, `TZ` e le variabili in `PI_ENV_PASSTHROUGH`; config in `.pi-agent/`; `PI_OFFLINE=1`; cwd = `documenti/` | Fuga del token Telegram e di altre credenziali di sistema |
+| 4 | `pi_harness.py` `build_command` | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`, poi carica **solo** `guard.ts`, le skill in `harness/skills` e `harness/system.md`; `--tools` con allowlist | Estensioni/skill/AGENTS.md esterni, tool bash/write/edit |
+| 5 | `pi_harness.py` `_pi_env` | Pi riceve solo `PATH`, `HOME`, `LANG`, `TZ` e le variabili in `PI_ENV_PASSTHROUGH`; config in `.pi-agent/`; `PI_OFFLINE=1`; cwd = `documenti/` | Fuga del token Telegram e di altre credenziali di sistema |
 | 6 | `guard.ts` `tool_call` | Blocca qualsiasi strumento non in `ALLOWED_TOOLS` | Strumenti abilitati per errore |
 | 7 | `guard.ts` | `read` solo dentro `harness/skills`; `leggi_documento` solo dentro `documenti/`, solo `.md`/`.txt`; symlink risolti | Lettura di `.env`, chiavi SSH, codice, `/etc/...` |
 | 8 | `guard.ts` `input` / `tool_result` | Comandi `/` e `!` trasformati in testo; risultati troncati; documenti delimitati come dati | Prompt injection tramite comandi o documenti, contesti enormi |
-| 9 | `bot.py` `SessionPool` | Un processo Pi e una cartella di sessione **per chat**; processi inattivi chiusi (`PI_IDLE_TIMEOUT`), massimo `PI_MAX_PROCESSES` | Un utente che legge le conversazioni di un altro |
-| 10 | `security.py` `OutputFilter` + `bot.py` | Rimuove dalla risposta i valori di variabili `*KEY*/*TOKEN*/*SECRET*` e i percorsi interni; gli errori tecnici restano nei log e all'utente arriva un messaggio generico | Fuga accidentale di segreti o dettagli tecnici |
+| 9 | `pi_harness.py` `SessionPool` | Un processo Pi e una cartella di sessione **per chat**; processi inattivi chiusi (`PI_IDLE_TIMEOUT`), massimo `PI_MAX_PROCESSES` | Un utente che legge le conversazioni di un altro |
+| 10 | `security.py` `OutputFilter` + `core.py` | Rimuove dalla risposta i valori di variabili `*KEY*/*TOKEN*/*SECRET*` e i percorsi interni; gli errori tecnici restano nei log e all'utente arriva un messaggio generico | Fuga accidentale di segreti o dettagli tecnici |
 | — | `harness/system.md` + skill | Ambito, regole di privacy, rifiuti, esempi | Risposte fuori tema, invenzioni, dati personali (strato "morbido") |
 
 ## Cosa può fare Pi
@@ -85,7 +90,7 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
 5. Lanciare `./tests/run.sh`.
 
 Per aggiungere uno **strumento** (es. aprire una segnalazione) registrarlo in `guard.ts`, aggiungerlo
-sia ad `ALLOWED_TOOLS` sia a `PI_TOOLS` in `bot.py`, e valutare con attenzione cosa succede se viene
+sia ad `ALLOWED_TOOLS` sia a `PI_TOOLS` in `pi_harness.py`, e valutare con attenzione cosa succede se viene
 chiamato con input malevoli: il modello va considerato non fidato.
 
 ## Test
@@ -107,7 +112,13 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `WHATSAPP_ALLOWED_SENDERS` | vuoto = **nessuno** | Numeri WhatsApp autorizzati, separati da virgola; `*` = chiunque |
 | `WHATSAPP_REPLY_DELAY_MS` | 1500 | Attesa prima di ogni invio su WhatsApp |
 | `WHATSAPP_AUTH_DIR` | `whatsapp-bridge/auth` | Sessione WhatsApp (con Docker: volume `whatsapp-auth`) |
-| `DATABASE_URL` | — | PostgreSQL; senza, i messaggi non vengono salvati (impostata da `compose.yaml`) |
+| `DATABASE_URL` | — | PostgreSQL, **obbligatoria** per il core: è il registro che evita di elaborare due volte un messaggio (impostata da `compose.yaml`) |
+| `NATS_URL` | `nats://localhost:4222` | Coda dei messaggi (impostata da `compose.yaml`) |
+| `NATS_DUPLICATE_WINDOW` | 86400 | Secondi in cui JetStream scarta i messaggi ripubblicati con lo stesso id |
+| `CORE_CONCURRENCY` | `PI_MAX_PROCESSES` | Messaggi elaborati in parallelo dal core |
+| `CORE_MAX_ATTEMPTS` | 5 | Elaborazioni interrotte (crash del core) dopo cui si risponde con il messaggio di errore |
+| `OUT_MAX_ATTEMPTS` | 50 | Tentativi di consegna falliti (con attesa crescente fino a 5 minuti) prima che un bot rinunci; finché il canale è scollegato non si consumano |
+| `WEBCHAT_DATA_DIR` | `.pi-agent/webchat` | Conversazioni della chat web (con Docker: volume `webchat-data`) |
 | `POSTGRES_PASSWORD` | valore in `compose.yaml` | Va impostata prima del primo avvio; il database non ha porte pubblicate. Usare un valore casuale: `OutputFilter` lo cancella da ogni risposta |
 | `DASHBOARD_PORT` | 8088 | Porta dell'interfaccia web |
 | `WEBCHAT_ENABLED` | `true` | `false` spegne la chat web |
@@ -117,7 +128,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
 | `DASHBOARD_BASIC_AUTH` | — (obbligatoria) | `utente:hash-bcrypt` per `/admin/`, tra apici singoli in `.env` |
 | `WEBCHAT_ACCESS_CODE` | vuoto = nessun codice | Codice chiesto al primo accesso alla chat web; cambiarlo invalida i cookie emessi |
-| `WEBCHAT_SECRET` | generato in `webchat/secret` | Chiave che firma i cookie della chat web |
+| `WEBCHAT_SECRET` | generato in `WEBCHAT_DATA_DIR/secret` | Chiave che firma i cookie della chat web |
 | `RATE_LIMIT_MESSAGES` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_DAILY` | 6 / 60 / 100 | Limiti per utente |
 | `MAX_MESSAGE_CHARS` | 1000 | Lunghezza massima del messaggio |
 | `PI_TIMEOUT` | 300 | Secondi massimi per una risposta |

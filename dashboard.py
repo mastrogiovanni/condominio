@@ -1,5 +1,6 @@
 """Interfaccia web: QR di collegamento a WhatsApp, elenco dei messaggi e ispezione delle sessioni Pi. Solo lettura."""
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -116,14 +117,17 @@ def _json(data) -> web.Response:
 
 
 def build_app(store, get_status, sessions_dir: str | None = None) -> web.Application:
-    """`get_status` restituisce lo stato di WhatsApp mostrato dalla pagina;
+    """`get_status` restituisce (anche come coroutine) lo stato dei canali mostrato dalla pagina;
     `sessions_dir` è la cartella delle sessioni di Pi (una sottocartella per chat)."""
 
     async def index(_request):
         return web.FileResponse(INDEX_HTML, headers={"Cache-Control": "no-store"})
 
     async def status(_request):
-        return _json(get_status())
+        status = get_status()
+        if inspect.isawaitable(status):  # nel core lo stato dei canali si legge da NATS
+            status = await status
+        return _json(status)
 
     async def messages(_request):
         return _json(await store.latest(MAX_MESSAGES))
