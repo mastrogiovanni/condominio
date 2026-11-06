@@ -154,3 +154,20 @@ def test_situazione_contabile_and_welcome():
 def test_normalize_name():
     assert P.normalize_name("  Isipse' ") == "isipse"
     assert P.normalize_name("Morosità") == "morosita"
+
+
+def test_email_soggetto():
+    righe = [
+        {"Nome": "ROSSI MARIO\nRSSMRA70A01H501U", "Indirizzo": "Via Gramsci 7",
+         "Contatti": "Cell. 333 1234567\nmario.rossi@pec.it\nMario.Rossi@Gmail.com", "_id": "x"},
+        {"Nome": "ROSSI MARIA\nRSSMRA75A41H501U", "Contatti": "maria@example.it"},
+        {"Nome": "BIANCHI ANNA", "Contatti": "Tel. 06 1234567"},
+        {"Nome": "VERDI LUCA", "Contatti": "luca@a.it"},
+        {"Nome": "VERDI LUCA E PAOLA", "Contatti": "lp@a.it"},
+    ]
+    assert P.email_soggetto(righe, "Rossi Mario") == "mario.rossi@gmail.com"  # non PEC preferita
+    assert P.email_soggetto(righe, "ROSSI MARIA") == "maria@example.it"
+    assert P.email_soggetto(righe, "Bianchi Anna") is None  # senza email
+    assert P.email_soggetto(righe, "Neri Carlo") is None    # assente
+    assert P.email_soggetto(righe, "Verdi Luca") is None    # ambiguo
+    assert P.email_soggetto(righe, "") is None

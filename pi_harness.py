@@ -42,8 +42,12 @@ CEDHOUSE_MCP_COMMAND = os.getenv("CEDHOUSE_MCP_COMMAND") or os.path.join(PROJECT
 # Arrivano al processo Pi solo perché l'estensione le passi al server MCP: il modello non ha
 # strumenti per leggere l'ambiente.
 CEDHOUSE_ENV = ("CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD", "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL")
+# Risposte definitive per email al condomino identificato (strumento invia_risposta_email di
+# harness/cedhouse.ts): richiede il portale, per l'indirizzo, e il servizio e-mail (bot_email.py)
+EMAIL_TOOL = "invia_risposta_email"
+EMAIL_ANSWERS_ENABLED = CEDHOUSE_ENABLED and env_flag("EMAIL_ANSWERS_ENABLED")
 # Strumenti registrati da harness/cedhouse.ts (stessi nomi di PORTALE_TOOLS)
-CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
+CEDHOUSE_TOOLS = ["identifica_condomino"] + ([EMAIL_TOOL] if EMAIL_ANSWERS_ENABLED else []) + ["portale_" + t for t in (
     "rate_da_pagare", "versamenti", "ultima_detrazione_fiscale", "regolamento_condominio",
     "elenca_cartelle_documenti", "elenca_documenti", "cerca_documenti", "scarica_documento",
     "elenca_gestioni", "spese_gestione", "preventivo_consuntivo", "elenco_fatture", "fornitori_condominio",
@@ -73,6 +77,21 @@ class PiResult:
     tokens_out: int | None = None
     cost: float | None = None
     tools: list[str] = field(default_factory=list)
+    # Risposta definitiva da inviare per email: {"to", "subject", "body", "soggetto"}
+    # (dai details di invia_risposta_email, che l'estensione compila con l'indirizzo dal portale)
+    email: dict | None = None
+
+
+def _email_request(event: dict) -> dict | None:
+    """Richiesta di email dal risultato di invia_risposta_email, se valida."""
+    if event.get("toolName") != EMAIL_TOOL or event.get("isError"):
+        return None
+    email = ((event.get("result") or {}).get("details") or {}).get("email")
+    if not isinstance(email, dict):
+        return None
+    if not all(isinstance(email.get(k), str) and email[k].strip() for k in ("to", "subject", "body")):
+        return None
+    return email
 
 
 def _describe_tool_call(name: str, args: dict | None) -> str:
@@ -93,6 +112,8 @@ def _pi_env(session_dir: str | None = None) -> dict:
     if CEDHOUSE_ENABLED:
         env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
         env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
+        if EMAIL_ANSWERS_ENABLED:
+            env["CONDOMINIO_EMAIL_ANSWERS"] = "1"
         if session_dir:
             env["CONDOMINIO_SESSION_DIR"] = session_dir  # qui l'estensione salva l'identità del condomino
     return env
@@ -189,9 +210,43 @@ class PiSession:
             finally:
                 self.last_used = time.monotonic()
 
+    async def new_conversation(self) -> bool:
+        """Chiude la conversazione: i messaggi successivi della chat partono da una sessione Pi nuova.
+
+        La sessione chiusa resta su disco (e nella dashboard); l'identità del condomino, salvata
+        nella cartella della chat, resta valida. Se Pi non è attivo non serve nulla: ripartirà
+        dall'ultima sessione, quindi lo si avvia per crearne una nuova."""
+        async with self.lock:
+            try:
+                await self.start_process()
+                await self._send({"type": "new_session"})
+                return await asyncio.wait_for(self._wait_response("new_session"), 30)
+            except Exception as e:  # noqa: BLE001
+                log.error("Nuova sessione Pi non avviata [chat %s]: %s", self.chat_id, e)
+                self.stop()
+                return False
+
+    async def _wait_response(self, command: str) -> bool:
+        while True:
+            raw = await self.process.stdout.readline()
+            if not raw:
+                raise RuntimeError("processo Pi terminato")
+            try:
+                event = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "response" and event.get("command") == command:
+                if not event.get("success"):
+                    raise RuntimeError(str(event.get("error")))
+                cancelled = (event.get("data") or {}).get("cancelled")
+                if not cancelled:
+                    log.info("CONVERSAZIONE CHIUSA [chat %s]: nuova sessione Pi", self.chat_id)
+                return not cancelled
+
     async def _read_until_done(self, request_id: str) -> PiResult:
         """Legge gli eventi JSONL di Pi fino ad agent_end e restituisce l'esito."""
         tools: list[str] = []
+        email: dict | None = None
         while True:
             raw = await self.process.stdout.readline()
             if not raw:
@@ -225,6 +280,7 @@ class PiSession:
                 level = logging.WARNING if event.get("isError") else logging.INFO
                 log.log(level, "PI TOOL RESULT: %s (error=%s) %s", event.get("toolName"),
                         event.get("isError"), result[:500] + ("…" if len(result) > 500 else ""))
+                email = _email_request(event) or email
 
             elif etype == "extension_ui_request":
                 # Nessuna UI interattiva: annulla i dialoghi che altrimenti bloccherebbero Pi
@@ -239,12 +295,12 @@ class PiSession:
             elif etype == "agent_end":
                 assistant = [m for m in event.get("messages", []) if m.get("role") == "assistant"]
                 if not assistant:
-                    return PiResult(error="nessuna risposta dal modello", tools=tools)
+                    return PiResult(error="nessuna risposta dal modello", tools=tools, email=email)
                 last = assistant[-1]
                 if last.get("stopReason") in ("error", "aborted"):
                     error = last.get("errorMessage") or last.get("stopReason")
                     log.error("PI ERROR: %s", error)
-                    return PiResult(error=error, model=last.get("model"), tools=tools)
+                    return PiResult(error=error, model=last.get("model"), tools=tools, email=email)
                 response = _text_of(last).strip()
                 usage = last.get("usage", {})
                 log.info("PI RESPONSE: %r (model=%s, tokens in/out=%s/%s, cost=%s)",
@@ -253,7 +309,7 @@ class PiSession:
                 return PiResult(
                     text=response, model=last.get("model"), tools=tools,
                     tokens_in=usage.get("input"), tokens_out=usage.get("output"),
-                    cost=usage.get("cost", {}).get("total"),
+                    cost=usage.get("cost", {}).get("total"), email=email,
                 )
 
 

@@ -12,10 +12,16 @@
  *      condominio (modalità "solo dati personali"): il modello non può chiedere dati di altri,
  *      perché i parametri `soggetto`, `destinatario` e `condominio` non gli vengono nemmeno offerti.
  *      L'identità è salvata nella cartella della sessione della chat e non si può cambiare dalla chat.
+ *   4. Trovata la risposta definitiva per un condomino identificato, il modello chiama
+ *      `invia_risposta_email` con oggetto e testo. L'estensione legge l'email del condomino
+ *      dall'anagrafica del portale (mai dal modello) e la restituisce nei `details` del risultato,
+ *      che il modello non vede: il core prepara la bozza dell'email, risponde in chat che arriverà
+ *      un'email e chiude la conversazione (vedi core.py).
  *
  * Variabili d'ambiente (dal bot):
  *   CEDHOUSE_MCP_COMMAND      eseguibile del server MCP (default: cedhouse-mcp)
  *   CONDOMINIO_SESSION_DIR    cartella della sessione Pi di questa chat (per salvare l'identità)
+ *   CONDOMINIO_EMAIL_ANSWERS  "1" = risposte definitive per email (strumento invia_risposta_email)
  *   CEDHOUSE_USERNAME/PASSWORD/PHPSESSID/BASE_URL  credenziali del portale, passate solo al server MCP
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -43,7 +49,9 @@ export const MCP_TOOLS = [
   "fornitori_condominio",
 ] as const;
 export const IDENTIFY_TOOL = "identifica_condomino";
-export const PORTALE_TOOLS = [IDENTIFY_TOOL, ...MCP_TOOLS.map((n) => `portale_${n}`)];
+export const EMAIL_TOOL = "invia_risposta_email";
+export const PORTALE_TOOLS = [IDENTIFY_TOOL, EMAIL_TOOL, ...MCP_TOOLS.map((n) => `portale_${n}`)];
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 /** Parametri decisi dall'estensione, mai dal modello. */
 const HIDDEN_PARAMS = new Set(["condominio", "soggetto", "destinatario", "allega_file"]);
@@ -186,7 +194,14 @@ interface Identity { soggetto?: string; condominio?: string; tentativi: number; 
 // Estensione
 // ---------------------------------------------------------------------------
 
+/** "mario.rossi@gmail.com" -> "m•••@gmail.com": il modello non vede l'indirizzo completo. */
+export function maskEmail(email: string): string {
+  const [user, domain] = email.split("@");
+  return `${user.slice(0, 1)}•••@${domain}`;
+}
+
 export default async function (pi: ExtensionAPI) {
+  const emailAnswers = process.env.CONDOMINIO_EMAIL_ANSWERS === "1";
   const command = process.env.CEDHOUSE_MCP_COMMAND || "cedhouse-mcp";
   const sessionDir = process.env.CONDOMINIO_SESSION_DIR;
   const identityFile = sessionDir ? path.join(sessionDir, "identita-portale.json") : null;
@@ -335,12 +350,65 @@ export default async function (pi: ExtensionAPI) {
     },
   });
 
+  // --- Risposta definitiva per email ------------------------------------------
+
+  if (emailAnswers) {
+    pi.registerTool({
+      name: EMAIL_TOOL,
+      label: "Invia la risposta per email",
+      description:
+        "Invia per email al condomino identificato la risposta DEFINITIVA e completa alla sua richiesta, " +
+        "all'indirizzo registrato presso l'amministrazione, e chiude la conversazione. " +
+        "Usalo solo quando hai tutte le informazioni per rispondere; non per domande di chiarimento.",
+      promptSnippet: "Invia per email al condomino identificato la risposta definitiva e chiude la conversazione",
+      promptGuidelines: [
+        "Con un condomino identificato, quando hai la risposta definitiva e completa non scriverla in chat: chiama invia_risposta_email con un oggetto breve e il testo completo della risposta.",
+        "Il testo dell'email è testo semplice e completo: saluto, risposta con importi, date e fonti, saluti finali. Non usare markdown.",
+        "Dopo invia_risposta_email scrivi solo una breve frase di congedo: il sistema avvisa il condomino che riceverà l'email.",
+        "Le domande di chiarimento e i rifiuti restano in chat: invia_risposta_email serve solo per la risposta definitiva.",
+      ],
+      parameters: Type.Object({
+        oggetto: Type.String({ description: "Oggetto dell'email, es. 'Rate condominiali da pagare'", minLength: 3, maxLength: 120 }),
+        testo: Type.String({ description: "Testo completo dell'email con la risposta definitiva", minLength: 10, maxLength: 20000 }),
+      }),
+      async execute(_id, params) {
+        if (!identity.soggetto) {
+          throw new Error("Condomino non identificato: la risposta va data in chat.");
+        }
+        let email: string | null = null;
+        try {
+          const r = await (await lockedServer()).callTool("email_condomino", {});
+          const t = r.content?.find((c) => c.type === "text")?.text ?? "";
+          if (r.isError) throw new Error(t || "errore del portale");
+          email = JSON.parse(t).email ?? null;
+        } catch (e) {
+          process.stderr.write(`[cedhouse] email del condomino non disponibile: ${(e as Error).message}\n`);
+          throw new Error("Non riesco a leggere l'indirizzo email del condomino: dai la risposta direttamente in chat.");
+        }
+        if (!email || !EMAIL_RE.test(email)) {
+          throw new Error("Nessun indirizzo email registrato per questo condomino: dai la risposta direttamente in chat " +
+            "e suggerisci di comunicare un'email all'amministratore.");
+        }
+        const oggetto = params.oggetto.replace(/[\r\n]+/g, " ").trim();
+        return {
+          content: [{ type: "text" as const, text:
+            `Email con la risposta programmata per ${maskEmail(email)}. La conversazione verrà chiusa: ` +
+            "scrivi solo una breve frase di congedo, senza ripetere la risposta." }],
+          // Solo per il core (pi_harness.py): il modello non vede i details
+          details: { email: { to: email, subject: oggetto, body: params.testo, soggetto: identity.soggetto } },
+        };
+      },
+    });
+  }
+
   // --- Stato dell'identificazione nel prompt --------------------------------
 
   pi.on("before_agent_start", async (event) => {
     const stato = identity.soggetto
       ? `Condomino identificato sul portale: ${identity.soggetto}, condominio ${identity.condominio}. ` +
-        "Gli strumenti portale_* restituiscono solo i suoi dati."
+        "Gli strumenti portale_* restituiscono solo i suoi dati." +
+        (emailAnswers ? " Quando hai la risposta definitiva alla sua richiesta, inviala con invia_risposta_email " +
+          "invece di scriverla in chat." : "")
       : "Il condomino NON è ancora identificato sul portale. Se chiede dati personali (rate, versamenti, " +
         "detrazioni) o dati del portale, chiedigli nome, cognome e condominio e poi usa identifica_condomino.";
     return { systemPrompt: `${event.systemPrompt}\n\n${stato}` };

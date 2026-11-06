@@ -958,8 +958,25 @@ async def verifica_identita() -> dict:
     return {"condominio": cond["nome"], "soggetto": sogg["nome"]}
 
 
+async def email_condomino() -> dict:
+    """Indirizzo email registrato in anagrafica per il condomino configurato (CEDHOUSE_SOGGETTO).
+
+    Usato dall'harness per inviare la risposta per email: non viene mostrato al modello."""
+    c = client()
+    try:
+        async with c.lock:
+            await c.use_condominio(CONDOMINIO_DEFAULT)
+            sogg = await c.resolve_soggetto(SOGGETTO_BLOCCATO)
+            tables = P.parse_tables(await c.get("controllers/schedaSoggetti.php"))
+    except Exception as e:
+        raise _err(e) from e
+    righe = tables[0]["righe"] if tables else []
+    return {"soggetto": sogg["nome"], "email": P.email_soggetto(righe, sogg["nome"])}
+
+
 if SOGGETTO_BLOCCATO:
     mcp.tool(annotations=READ_ONLY)(verifica_identita)
+    mcp.tool(annotations=READ_ONLY)(email_condomino)
 
 if not SOLO_PERSONALI:
     for _fn in (situazione_contabile, anagrafica_soggetti, unita_intestatari, estratto_conto, movimenti_bancari, segnalazioni):

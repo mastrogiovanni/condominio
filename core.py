@@ -11,6 +11,12 @@ Garanzie (vedi bus.py per la coda):
   si ripubblica la risposta salvata (JetStream scarta l'eventuale doppione nella coda in uscita);
 - un messaggio interrotto a metà (crash del core durante la risposta di Pi) non ha ancora una
   risposta: viene elaborato di nuovo, fino a CORE_MAX_ATTEMPTS volte.
+
+Risposte per email: se Pi, per un condomino identificato sul portale, ha chiamato
+invia_risposta_email, il testo della risposta diventa una bozza di email (condominio.email.draft,
+vedi bot_email.py) per l'indirizzo registrato in anagrafica; in chat il condomino riceve solo
+EMAIL_CLOSING_MESSAGE e la conversazione viene chiusa (la chat riparte da una sessione Pi nuova).
+La bozza ha un id stabile ("answer:" + id del messaggio): una riconsegna non la duplica.
 """
 import asyncio
 import json
@@ -25,7 +31,7 @@ setup_logging()
 
 import dashboard  # noqa: E402
 import pi_harness  # noqa: E402
-from bus import IN_PREFIX, IN_STREAM, SOURCES, Bus, Inbound, Outbound, consume  # noqa: E402
+from bus import IN_PREFIX, IN_STREAM, SOURCES, Bus, EmailDraft, Inbound, Outbound, consume  # noqa: E402
 from pi_harness import PiResult, SessionPool  # noqa: E402
 from security import OutputFilter, RateLimiter, sanitize_input  # noqa: E402
 from store import FINAL, Store  # noqa: E402
@@ -51,6 +57,22 @@ ERROR_MESSAGE = ("Mi dispiace, in questo momento non riesco a rispondere. "
 MSG_NOT_ALLOWED = "Questo servizio è riservato ai condomini. Per l'accesso contatta l'amministratore."
 MSG_RATE_LIMIT = "Stai inviando molti messaggi: attendi un momento prima di scrivere di nuovo, per favore."
 MSG_TOO_LONG = "Il messaggio è troppo lungo: prova a riassumere la domanda in poche righe."
+# {email}: indirizzo mascherato, es. m•••@gmail.com
+EMAIL_CLOSING_MESSAGE = os.getenv(
+    "EMAIL_CLOSING_MESSAGE",
+    "Grazie, abbiamo trovato la risposta alla sua richiesta! A breve le invieremo un'email "
+    "all'indirizzo {email} registrato presso l'amministrazione, con tutte le informazioni. "
+    "Questa conversazione è chiusa: per una nuova richiesta può scriverci di nuovo.",
+)
+EMAIL_FOOTER = os.getenv(
+    "EMAIL_FOOTER",
+    "\n\n--\nRisposta preparata dall'Assistente del Condominio alla richiesta inviata in chat.",
+)
+
+
+def mask_email(address: str) -> str:
+    user, _, domain = address.partition("@")
+    return f"{user[:1]}•••@{domain}"
 
 
 class InvalidMessage(ValueError):
@@ -163,7 +185,17 @@ class Core:
             log.exception("Errore durante la comunicazione con Pi")
             result = PiResult(error=str(e))
 
-        # 5. Filtro output: i dettagli degli errori restano nei log e nel database, mai all'utente
+        # 5. Risposta definitiva per email: in chat solo l'avviso, poi la conversazione si chiude
+        if result.email:
+            reply = await self._schedule_email(m, result.email)
+            await self._finish(m.id, status="answered", reply=reply, model=result.model,
+                               tools=result.tools + [f"email: {mask_email(result.email['to'])}"],
+                               tokens_in=result.tokens_in, tokens_out=result.tokens_out, cost=result.cost)
+            log.info("REPLY READY (email): %s chat_id=%s: %r", m.id, m.chat_id, reply)
+            await self.pool.get(m.chat_id).new_conversation()
+            return reply
+
+        # 6. Filtro output: i dettagli degli errori restano nei log e nel database, mai all'utente
         if result.text:
             reply, status, error = self.output_filter.apply(result.text), "answered", None
         else:
@@ -174,6 +206,19 @@ class Core:
                            cost=result.cost)
         log.info("REPLY READY: %s chat_id=%s: %r", m.id, m.chat_id, reply)
         return reply
+
+    async def _schedule_email(self, m: Inbound, email: dict) -> str:
+        """Mette in coda la bozza con la risposta; ritorna il messaggio di chiusura per la chat.
+        Se la coda non risponde solleva un'eccezione: il messaggio verrà rielaborato."""
+        draft = EmailDraft(
+            id="answer:" + m.id,
+            to=[email["to"].strip()],
+            subject=self.output_filter.apply(email["subject"]).strip()[:200],
+            body=self.output_filter.apply(email["body"]).strip() + EMAIL_FOOTER,
+        )
+        await self.bus.publish_email_draft(draft)
+        log.info("EMAIL QUEUED: %s -> %s", draft.id, mask_email(email["to"]))
+        return EMAIL_CLOSING_MESSAGE.format(email=mask_email(email["to"]))
 
     async def _finish(self, msg_id: str, **fields):
         """Salvare la risposta è ciò che rende il messaggio "elaborato": se il database è
@@ -231,9 +276,10 @@ async def run():
                                        os.path.join(pi_harness.PI_AGENT_DIR, "sessions"))
     await bus.subscribe_receipts(core.on_receipt)
     sub = await bus.pull(IN_STREAM, f"{IN_PREFIX}.*", durable="core", max_ack_pending=CONCURRENCY * 2)
-    log.info("🤖 Core avviato (modello: %s, documenti: %s, portale CedHouse: %s, canali: %s, "
-             "elaborazioni parallele: %s)", pi_harness.PI_MODEL or "default di Pi", pi_harness.DOCS_DIR,
-             "attivo" if pi_harness.CEDHOUSE_ENABLED else "spento", ", ".join(SOURCES), CONCURRENCY)
+    log.info("🤖 Core avviato (modello: %s, documenti: %s, portale CedHouse: %s, risposte per email: %s, "
+             "canali: %s, elaborazioni parallele: %s)", pi_harness.PI_MODEL or "default di Pi",
+             pi_harness.DOCS_DIR, "attivo" if pi_harness.CEDHOUSE_ENABLED else "spento",
+             "attive" if pi_harness.EMAIL_ANSWERS_ENABLED else "spente", ", ".join(SOURCES), CONCURRENCY)
     try:
         await consume(sub, core.handle, stop=stop, concurrency=CONCURRENCY)
     finally:

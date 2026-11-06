@@ -22,7 +22,9 @@ Strato 0, `compose.yaml`: ogni bot ha il suo container e riceve **solo** le vari
 canale (token Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali
 CedHouse e password del database arrivano solo al core; il database è raggiungibile solo dal core.
 Le credenziali IMAP (`email.toml`) arrivano solo al container `email`, come secret in sola
-lettura; il servizio crea bozze e non invia posta. NATS non ha porte pubblicate. Il core non si fida di ciò che arriva dalla coda: messaggi malformati
+lettura; il servizio crea bozze e non invia posta. Le risposte definitive per i condomini identificati vanno
+per email all'indirizzo dell'anagrafica del portale, letto dall'harness e mai mostrato al modello:
+in chat compare solo l'indirizzo mascherato. NATS non ha porte pubblicate. Il core non si fida di ciò che arriva dalla coda: messaggi malformati
 o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono scartati.
 
 | # | Dove | Cosa fa | Contro cosa protegge |

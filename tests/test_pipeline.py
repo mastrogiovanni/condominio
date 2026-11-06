@@ -52,7 +52,15 @@ class FakeBus:
         self.events: list[tuple[str, str]] = []
         self.receipts: list[tuple[str, str | None]] = []
         self.inbound: list[Inbound] = []
+        self.drafts = []
         self.fail_publish = 0
+        self.fail_email = 0
+
+    async def publish_email_draft(self, draft):
+        if self.fail_email:
+            self.fail_email -= 1
+            raise OSError("NATS giù")
+        self.drafts.append(draft.validate())
 
     async def publish_outbound(self, msg):
         self.outbound.append(msg)
@@ -78,6 +86,11 @@ class FakeSession:
         self.result = result
         self.prompts = []
         self.delay = 0
+        self.closed = 0
+
+    async def new_conversation(self):
+        self.closed += 1
+        return True
 
     async def send_message(self, prompt):
         self.prompts.append(prompt)
@@ -235,6 +248,115 @@ class TestCore(unittest.IsolatedAsyncioTestCase):
 
     def test_final_statuses(self):
         self.assertNotIn("processing", FINAL)
+
+
+class TestEmailAnswer(unittest.IsolatedAsyncioTestCase):
+    """Risposta definitiva per email: bozza in coda, avviso in chat, conversazione chiusa."""
+
+    EMAIL = {"to": "mario.rossi@gmail.com", "subject": "Rate da pagare",
+             "body": "Gentile Mario,\nla prossima rata è di 120 € entro il 30/11.", "soggetto": "ROSSI MARIO"}
+
+    def setUp(self):
+        self.store = FakeStore()
+        self.bus = FakeBus()
+        self.session = FakeSession(PiResult(text="Arrivederci!", model="m", email=dict(self.EMAIL),
+                                            tools=["invia_risposta_email: Rate da pagare"]))
+        pool = mock.Mock(get=lambda chat_id: self.session)
+        self.core = core.Core(self.store, self.bus, pool, mock.Mock(check=lambda _: None),
+                              mock.Mock(apply=lambda text: text.replace("SEGRETO", "[RIMOSSO]")))
+
+    async def test_draft_queued_chat_notified_conversation_closed(self):
+        m = inbound()
+        await self.core.handle(queued(m))
+        [draft] = self.bus.drafts
+        self.assertEqual((draft.id, draft.to, draft.subject),
+                         ("answer:" + m.id, ["mario.rossi@gmail.com"], "Rate da pagare"))
+        self.assertTrue(draft.body.startswith(self.EMAIL["body"]))
+        [out] = self.bus.outbound
+        self.assertIn("m•••@gmail.com", out.text)
+        self.assertIn("email", out.text)
+        self.assertNotIn("120 €", out.text)          # la risposta non va in chat
+        self.assertNotIn("mario.rossi", out.text)    # né l'indirizzo completo
+        self.assertEqual(self.session.closed, 1)
+        row = self.store.rows[m.id]
+        self.assertEqual((row["status"], row["reply"]), ("answered", out.text))
+        self.assertIn("email: m•••@gmail.com", row["tools"])
+
+    async def test_redelivery_does_not_duplicate(self):
+        m = inbound()
+        await self.core.handle(queued(m))
+        await self.core.handle(queued(m, attempt=2))
+        self.assertEqual(len(self.bus.drafts), 1)
+        self.assertEqual(len(self.session.prompts), 1)
+        self.assertEqual(self.session.closed, 1)
+
+    async def test_queue_failure_requeues_message(self):
+        self.bus.fail_email = 1
+        m = inbound()
+        with self.assertRaises(OSError):
+            await self.core.handle(queued(m))
+        self.assertEqual(self.store.rows[m.id]["status"], "processing")
+        self.assertEqual((self.bus.outbound, self.session.closed), ([], 0))
+        await self.core.handle(queued(m, attempt=2))
+        self.assertEqual(len(self.bus.drafts), 1)
+
+    async def test_email_sent_even_if_final_text_fails(self):
+        self.session.result = PiResult(error="errore dopo lo strumento", email=dict(self.EMAIL))
+        await self.core.handle(queued(inbound()))
+        self.assertEqual(len(self.bus.drafts), 1)
+        self.assertIn("m•••@gmail.com", self.bus.outbound[0].text)
+
+    async def test_output_filter_applies_to_email(self):
+        self.session.result = PiResult(text="ok", email={**self.EMAIL, "body": "token SEGRETO qui"})
+        await self.core.handle(queued(inbound()))
+        self.assertIn("[RIMOSSO]", self.bus.drafts[0].body)
+        self.assertNotIn("SEGRETO", self.bus.drafts[0].body)
+
+    async def test_without_email_answer_stays_in_chat(self):
+        self.session.result = PiResult(text="Risposta in chat")
+        await self.core.handle(queued(inbound()))
+        self.assertEqual((self.bus.drafts, self.bus.outbound[0].text, self.session.closed),
+                         ([], "Risposta in chat", 0))
+
+
+class TestEmailRequest(unittest.TestCase):
+    def event(self, **kw):
+        ev = {"type": "tool_execution_end", "toolName": "invia_risposta_email", "isError": False,
+              "result": {"content": [], "details": {"email": {"to": "a@b.it", "subject": "S", "body": "B"}}}}
+        ev.update(kw)
+        return ev
+
+    def test_valid(self):
+        from pi_harness import _email_request
+        self.assertEqual(_email_request(self.event())["to"], "a@b.it")
+
+    def test_ignored(self):
+        from pi_harness import _email_request
+        self.assertIsNone(_email_request(self.event(isError=True)))
+        self.assertIsNone(_email_request(self.event(toolName="portale_versamenti")))
+        self.assertIsNone(_email_request(self.event(result={"details": {}})))
+        self.assertIsNone(_email_request(self.event(result={"details": {"email": {"to": "a@b.it", "subject": "S"}}})))
+
+
+class TestNewConversation(unittest.IsolatedAsyncioTestCase):
+    async def test_new_session_command(self):
+        import json as _json
+
+        import pi_harness
+        session = pi_harness.PiSession("test")
+        reader = asyncio.StreamReader()
+        sent = []
+        session.process = SimpleNamespace(returncode=None, stdout=reader, kill=lambda: None)
+        session.start_process = mock.AsyncMock()
+
+        async def send(cmd):
+            sent.append(cmd)
+            reader.feed_data(b'{"type":"extension_ui_request","method":"notify"}\n')
+            reader.feed_data((_json.dumps({"type": "response", "command": "new_session", "success": True,
+                                           "data": {"cancelled": False}}) + "\n").encode())
+        session._send = send
+        self.assertTrue(await session.new_conversation())
+        self.assertEqual(sent, [{"type": "new_session"}])
 
 
 class TestEnvelope(unittest.TestCase):

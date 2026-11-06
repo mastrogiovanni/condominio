@@ -69,6 +69,35 @@ def parse_date(text: str | None) -> str | None:
         return None
 
 
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def email_soggetto(righe: list[dict], nome: str) -> str | None:
+    """Email del soggetto `nome` dall'anagrafica (controllers/schedaSoggetti.php).
+
+    La riga deve corrispondere in modo univoco: tutte le parole del nome ufficiale nella colonna
+    Nome (che contiene anche il codice fiscale). Tra più indirizzi si preferisce quello non PEC.
+    Ritorna None se il soggetto non c'è, è ambiguo o non ha un'email.
+    """
+    tokens = normalize_name(nome).split()
+    if not tokens:
+        return None
+    hits = []
+    for r in righe:
+        campo = r.get("Nome") or next((v for k, v in r.items() if k != "_id"), "") or ""
+        parole = normalize_name(str(campo)).split()
+        if all(t in parole for t in tokens):
+            hits.append(r)
+    if len(hits) != 1:
+        return None
+    testo = " ".join(str(v) for k, v in hits[0].items() if k != "_id")
+    emails = list(dict.fromkeys(EMAIL_RE.findall(testo)))
+    if not emails:
+        return None
+    ordinarie = [e for e in emails if not re.search(r"@(?:[^@]*\.)?(?:pec|legalmail)\.", e, re.I)]
+    return (ordinarie or emails)[0].lower()
+
+
 def normalize_name(name: str) -> str:
     """Per confronti tolleranti: minuscolo, senza accenti/punteggiatura."""
     import unicodedata

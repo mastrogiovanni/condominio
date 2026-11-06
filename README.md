@@ -129,6 +129,24 @@ L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata
 docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.json
 ```
 
+### Risposta definitiva per email
+
+Con un condomino identificato, quando il bot ha trovato la risposta definitiva **non la scrive in
+chat**: ne fa una bozza di email (servizio `email`, vedi sotto) per l'indirizzo registrato
+nell'anagrafica del portale, risponde in chat che a breve arriverà un'email (indirizzo mascherato,
+es. `m•••@gmail.com`) e **chiude la conversazione**: il messaggio successivo riparte da una
+conversazione nuova, con l'identità già nota.
+
+- L'indirizzo lo legge l'harness dal portale (strumento MCP `email_condomino`), non il modello, che
+  non lo vede mai: chi si spaccia per un altro condomino non riceve i suoi dati in chat, e la mail
+  va al vero intestatario.
+- La bozza resta nella cartella Bozze: l'amministrazione la rivede e la invia.
+- Domande di chiarimento, rifiuti e risposte a chi non è identificato restano in chat; se in
+  anagrafica non c'è un'email, la risposta arriva in chat.
+- `EMAIL_ANSWERS_ENABLED=false` torna alle risposte in chat. Avviso e firma si cambiano con
+  `EMAIL_CLOSING_MESSAGE` (`{email}` = indirizzo mascherato) ed `EMAIL_FOOTER`. Serve il servizio
+  `email` acceso, altrimenti le bozze restano in coda.
+
 `<id>` è l'id della chat Telegram, `wa-<numero>` per WhatsApp oppure `web-<codice>` per la chat web
 (il codice compare nei log e nell'interfaccia web). `CEDHOUSE_ENABLED=false` spegne
 il portale.

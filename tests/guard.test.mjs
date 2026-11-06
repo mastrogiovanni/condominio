@@ -72,4 +72,9 @@ await test("risultati senza percorsi né destinatari", async () => {
   assert.match(out, /"titolo": "T"/);
 });
 
+await test("strumento email in allowlist, indirizzo mascherato", async () => {
+  assert.ok(ced.PORTALE_TOOLS.includes("invia_risposta_email"));
+  assert.equal(ced.maskEmail("mario.rossi@gmail.com"), "m•••@gmail.com");
+});
+
 console.log(`\n${n} test superati`);
