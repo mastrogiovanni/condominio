@@ -1,3 +1,5 @@
+# Servizi: nats (coda), db, core (Pi), un container per bot (telegram, whatsapp, web), traefik.
+#
 # Traefik pubblica su https://${PUBLIC_HOST} (default mastrogiovanni.ddns.net), certificato Let's Encrypt:
 #   /        chat web dei condomini (PWA)
 #   /admin/  interfaccia di amministrazione, protetta da password (DASHBOARD_BASIC_AUTH)
@@ -19,42 +21,54 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
-    # Nessuna porta pubblicata: il database è raggiungibile solo dal bot
+    # Nessuna porta pubblicata: il database è raggiungibile solo dal core
 
-  bot:
-    build: .
+  # Coda dei messaggi: JetStream su disco, così messaggi e risposte sopravvivono ai riavvii
+  nats:
+    image: nats:2.11-alpine
     restart: unless-stopped
-    init: true # raccoglie i processi figli (Pi, ponte WhatsApp)
-    env_file: .env
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz?js-enabled-only=true || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    # Nessuna porta pubblicata: la coda è raggiungibile solo dai servizi qui sotto
+
+  # Core: preleva i messaggi dalla coda, avvia Pi (harness) e mette in coda le risposte.
+  # Ospita anche l'interfaccia di amministrazione (legge il database e le sessioni Pi).
+  core:
+    build:
+      context: .
+      target: core
+    restart: unless-stopped
+    init: true # raccoglie i processi figli (Pi, server MCP)
+    stop_grace_period: 20s
+    env_file: .env # chiavi del provider LLM, CedHouse, limiti...
     environment:
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
+      NATS_URL: nats://nats:4222
       DASHBOARD_PORT: "8080" # porta interna: quella esterna è sotto, in "ports"
-      WEBCHAT_PORT: "8081"
-      WEBCHAT_TRUST_PROXY: "true" # IP del condomino da X-Forwarded-For, scritto da Traefik
     depends_on:
       db:
         condition: service_healthy
+      nats:
+        condition: service_healthy
     ports:
       # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini
-      # (da fuori: https://${PUBLIC_HOST}/admin/, con password). La chat web passa solo da Traefik.
+      # (da fuori: https://${PUBLIC_HOST}/admin/, con password)
       - "127.0.0.1:${DASHBOARD_PORT:-8088}:8080"
     volumes:
       - ./documenti:/app/documenti:ro
       - pi-agent:/data/pi-agent
-      - whatsapp-auth:/data/whatsapp-auth
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     labels:
       - "traefik.enable=true"
-      # Chat web: tutto l'host
-      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`)"
-      - "traefik.http.routers.condominio-chat.entrypoints=websecure"
-      - "traefik.http.routers.condominio-chat.tls=true"
-      - "traefik.http.routers.condominio-chat.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.condominio-chat.service=condominio-chat"
-      - "traefik.http.services.condominio-chat.loadbalancer.server.port=8081"
       # Amministrazione sotto /admin (regola più lunga: ha la precedenza sulla chat)
       - "traefik.http.routers.condominio-admin.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`) && PathPrefix(`/admin`)"
       - "traefik.http.routers.condominio-admin.entrypoints=websecure"
@@ -70,6 +84,80 @@ services:
       - "traefik.http.middlewares.condominio-admin-slash.redirectregex.regex=^(https?://[^/]+/admin)$$"
       - "traefik.http.middlewares.condominio-admin-slash.redirectregex.replacement=$${1}/"
       - "traefik.http.middlewares.condominio-admin-strip.stripprefix.prefixes=/admin"
+
+  # I bot ricevono solo le variabili del proprio canale: niente chiavi LLM né credenziali CedHouse.
+  telegram:
+    build:
+      context: .
+      target: telegram
+    restart: unless-stopped
+    environment:
+      NATS_URL: nats://nats:4222
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-true}
+      BOT_API_KEY: ${BOT_API_KEY:-}
+      ALLOWED_USER_IDS: ${ALLOWED_USER_IDS:-}
+      ALLOWED_CHAT_IDS: ${ALLOWED_CHAT_IDS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      nats:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  whatsapp:
+    build:
+      context: .
+      target: whatsapp
+    restart: unless-stopped
+    init: true # raccoglie il ponte Node
+    environment:
+      NATS_URL: nats://nats:4222
+      WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
+      WHATSAPP_ALLOWED_SENDERS: ${WHATSAPP_ALLOWED_SENDERS:-}
+      WHATSAPP_REPLY_DELAY_MS: ${WHATSAPP_REPLY_DELAY_MS:-1500}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      nats:
+        condition: service_healthy
+    volumes:
+      - whatsapp-auth:/data/whatsapp-auth
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    environment:
+      NATS_URL: nats://nats:4222
+      WEBCHAT_ENABLED: ${WEBCHAT_ENABLED:-true}
+      WEBCHAT_ACCESS_CODE: ${WEBCHAT_ACCESS_CODE:-}
+      WEBCHAT_SECRET: ${WEBCHAT_SECRET:-}
+      WEBCHAT_TRUST_PROXY: "true" # IP del condomino da X-Forwarded-For, scritto da Traefik
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      nats:
+        condition: service_healthy
+    volumes:
+      - webchat-data:/data/webchat
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - "traefik.enable=true"
+      # Chat web: tutto l'host
+      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`)"
+      - "traefik.http.routers.condominio-chat.entrypoints=websecure"
+      - "traefik.http.routers.condominio-chat.tls=true"
+      - "traefik.http.routers.condominio-chat.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.condominio-chat.service=condominio-chat"
+      - "traefik.http.services.condominio-chat.loadbalancer.server.port=8081"
 
   traefik:
     image: traefik:v3.3
@@ -96,10 +184,13 @@ services:
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Imposta ACME_EMAIL in .env}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
     depends_on:
-      - bot
+      - core
+      - web
 
 volumes:
   db-data:
+  nats-data:
   pi-agent:
   whatsapp-auth:
+  webchat-data:
   traefik-certs:

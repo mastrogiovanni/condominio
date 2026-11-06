@@ -1,8 +1,9 @@
-"""Archivio dei messaggi su PostgreSQL.
+"""Archivio dei messaggi su PostgreSQL, usato solo dal core.
 
-Un problema del database non deve mai impedire al bot di rispondere: gli errori vengono
-registrati nel log e le scritture diventano operazioni nulle. Senza DATABASE_URL (avvio con
-run.sh, test) non viene salvato nulla.
+Oltre a mostrare le conversazioni nella dashboard, è il registro che impedisce di elaborare due
+volte lo stesso messaggio: ogni riga ha l'id stabile del messaggio in coda (msg_id, univoco).
+Per questo, a differenza della versione monolitica, gli errori del database NON vengono ignorati:
+il core rimette il messaggio in coda e riprova più tardi.
 """
 import asyncio
 import logging
@@ -31,66 +32,83 @@ CREATE TABLE IF NOT EXISTS messages (
     replied_at  TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS messages_received_at ON messages (received_at DESC);
+-- Coda di messaggi (bus.py): id stabile del messaggio, indirizzo di risposta, esito della consegna
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS msg_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS messages_msg_id ON messages (msg_id);
 """
 
-CONNECT_ATTEMPTS = 30
+# Stati in cui la risposta è già decisa: un messaggio riconsegnato non va più elaborato
+FINAL = frozenset({"answered", "error", "blocked", "rate_limited", "rejected"})
+
+CONNECT_DELAY = 2
 
 
 class Store:
     def __init__(self):
         self.pool = None
 
-    async def connect(self, url: str | None):
+    async def connect(self, url: str):
+        """Si collega ritentando finché il database non risponde: senza, il core non può lavorare."""
         if not url:
-            log.warning("DATABASE_URL non impostata: i messaggi non verranno salvati")
-            return
-        for attempt in range(1, CONNECT_ATTEMPTS + 1):
+            raise RuntimeError("DATABASE_URL non impostata: il core ne ha bisogno per non elaborare due volte "
+                               "lo stesso messaggio")
+        attempt = 0
+        while self.pool is None:
+            attempt += 1
             try:
                 self.pool = await asyncpg.create_pool(url, min_size=1, max_size=5)
-                break
             except (OSError, asyncpg.PostgresError) as e:
-                log.warning("Database non raggiungibile (%s/%s): %s", attempt, CONNECT_ATTEMPTS, e)
-                await asyncio.sleep(2)
-        if self.pool is None:
-            log.error("Database non raggiungibile: i messaggi non verranno salvati")
-            return
+                log.warning("Database non raggiungibile (tentativo %s): %s", attempt, e)
+                await asyncio.sleep(CONNECT_DELAY)
         await self.pool.execute(SCHEMA)
-        # Risposte interrotte da un riavvio: altrimenti resterebbero "in corso" per sempre
+        # Righe della versione monolitica rimaste "in corso": nessuna coda le riporterà indietro
         await self.pool.execute(
             "UPDATE messages SET status = 'error', error = 'bot riavviato durante la risposta' "
-            "WHERE status = 'processing'"
+            "WHERE status = 'processing' AND msg_id IS NULL"
         )
         log.info("Database collegato")
 
-    async def add(self, *, channel: str, chat_id, sender, sender_name, text, status: str,
-                  reply: str | None = None, error: str | None = None) -> int | None:
-        if self.pool is None:
-            return None
-        try:
-            return await self.pool.fetchval(
-                "INSERT INTO messages (channel, chat_id, sender, sender_name, text, status, reply, error, "
-                "replied_at) VALUES ($1, $2, $3, $4, $5, $6, $7::text, $8, "
-                "CASE WHEN $7::text IS NULL THEN NULL ELSE now() END) RETURNING id",
-                channel, str(chat_id), None if sender is None else str(sender), sender_name,
-                text, status, reply, error,
-            )
-        except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):
-            log.exception("Salvataggio del messaggio non riuscito")
-            return None
+    async def get(self, msg_id: str) -> dict | None:
+        row = await self.pool.fetchrow("SELECT * FROM messages WHERE msg_id = $1", msg_id)
+        return dict(row) if row else None
 
-    async def finish(self, message_id: int | None, *, status: str, reply: str | None, error: str | None,
-                     model: str | None, tools: list[str], tokens_in: int | None, tokens_out: int | None,
-                     cost: float | None):
-        if self.pool is None or message_id is None:
-            return
-        try:
-            await self.pool.execute(
-                "UPDATE messages SET status = $2, reply = $3, error = $4, model = $5, tools = $6, "
-                "tokens_in = $7, tokens_out = $8, cost = $9, replied_at = now() WHERE id = $1",
-                message_id, status, reply, error, model, tools, tokens_in, tokens_out, cost,
-            )
-        except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):
-            log.exception("Aggiornamento del messaggio non riuscito")
+    async def record(self, *, msg_id: str, reply_to: str, channel: str, chat_id: str, sender, sender_name,
+                     text, status: str, reply: str | None = None, error: str | None = None) -> dict:
+        """Registra un messaggio (status "processing" o già finale). Se l'id esiste già non cambia
+        nulla e restituisce la riga esistente: due copie dello stesso messaggio non creano due righe."""
+        row = await self.pool.fetchrow(
+            "INSERT INTO messages (msg_id, reply_to, channel, chat_id, sender, sender_name, text, status, "
+            "reply, error, replied_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text, $10, "
+            "CASE WHEN $8 = 'processing' THEN NULL ELSE now() END) "
+            "ON CONFLICT (msg_id) DO NOTHING RETURNING *",
+            msg_id, reply_to, channel, str(chat_id), None if sender is None else str(sender), sender_name,
+            text, status, reply, error,
+        )
+        return dict(row) if row else await self.get(msg_id)
+
+    async def retry(self, msg_id: str, attempt: int):
+        """Il messaggio era "in corso" quando il core si è fermato: si ricomincia."""
+        await self.pool.execute("UPDATE messages SET attempts = $2 WHERE msg_id = $1", msg_id, attempt)
+
+    async def finish(self, msg_id: str, *, status: str, reply: str | None, error: str | None,
+                     model: str | None = None, tools: list[str] | None = None, tokens_in: int | None = None,
+                     tokens_out: int | None = None, cost: float | None = None):
+        """Salva la risposta calcolata: da qui in poi il messaggio è considerato elaborato."""
+        await self.pool.execute(
+            "UPDATE messages SET status = $2, reply = $3, error = $4, model = $5, tools = $6, "
+            "tokens_in = $7, tokens_out = $8, cost = $9, replied_at = now() WHERE msg_id = $1",
+            msg_id, status, reply, error, model, tools or [], tokens_in, tokens_out, cost,
+        )
+
+    async def delivery(self, msg_id: str, error: str | None):
+        """Esito della consegna comunicato dal bot (solo informativo, per la dashboard)."""
+        await self.pool.execute(
+            "UPDATE messages SET delivered_at = CASE WHEN $2::text IS NULL THEN now() END, "
+            "delivery_error = $2 WHERE msg_id = $1", msg_id, error)
 
     async def latest(self, limit: int) -> list[dict]:
         if self.pool is None:

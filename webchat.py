@@ -1,4 +1,8 @@
-"""Chat web (PWA): terzo canale accanto a Telegram e WhatsApp, con la stessa logica (bot.process_message).
+"""Chat web (PWA): terzo canale accanto a Telegram e WhatsApp (avviata da bot_web.py nel suo container).
+
+Un messaggio inviato dal browser viene messo in coda per il core (`submit`) e mostrato nella
+cronologia solo quando la coda l'ha accettato; la risposta arriva più tardi dalla coda in uscita
+(`deliver`) e viene inviata ai browser aperti con Server-Sent Events.
 
 Il condomino è riconosciuto da un cookie firmato: lo stesso browser ritrova sempre la stessa
 conversazione e la stessa sessione Pi. Server separato dall'interfaccia di amministrazione
@@ -8,7 +12,7 @@ API (tutte con il cookie):
   GET  /api/session   stato dell'accesso; senza codice d'accesso assegna subito il cookie
   POST /api/login     {"code": "..."} quando è impostato WEBCHAT_ACCESS_CODE
   GET  /api/messages  cronologia della conversazione
-  POST /api/messages  {"text": "..."} nuovo messaggio
+  POST /api/messages  {"text": "..."} nuovo messaggio (503 se la coda non è raggiungibile)
   GET  /api/events    Server-Sent Events: nuovi messaggi e indicatore "sta scrivendo"
 """
 import asyncio
@@ -17,8 +21,10 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
+import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
@@ -42,15 +48,17 @@ STATIC_FILES = {
 
 COOKIE_NAME = "condominio_chat"
 COOKIE_MAX_AGE = 365 * 24 * 3600
-MAX_TEXT_CHARS = 4000        # oltre, rifiutato subito; process_message applica poi MAX_MESSAGE_CHARS
+MAX_TEXT_CHARS = 4000        # oltre, rifiutato subito; il core applica poi MAX_MESSAGE_CHARS
 HISTORY_LIMIT = 300          # messaggi restituiti al caricamento della pagina
 MAX_STREAMS_PER_CHAT = 5     # schede aperte contemporaneamente sulla stessa conversazione
 HEARTBEAT = 20               # secondi tra i ping SSE (tengono aperta la connessione dietro i proxy)
 LOGIN_MAX_FAILURES = 10      # tentativi errati del codice d'accesso per IP ogni LOGIN_WINDOW secondi
 LOGIN_WINDOW = 600
+CHAT_ID_RE = re.compile(r"^web-[0-9a-f]{24}$")  # vedi chat_id_of: diventa il nome di un file
+TYPING_TTL = 360             # "sta scrivendo" si spegne da solo se la risposta non arriva (es. core fermo)
 
-# on_message(chat_id, text, send, typing): la stessa firma per ogni conversazione
-OnMessage = Callable[[str, str, Callable[[str], Awaitable[None]], Callable[[], Awaitable[None]]], Awaitable[None]]
+# submit(chat_id, text, msg_id): mette il messaggio in coda; solleva un'eccezione se non ci riesce
+Submit = Callable[[str, str, str], Awaitable[None]]
 
 
 def _now() -> str:
@@ -66,7 +74,7 @@ class Conversation:
         self.messages: list[dict] = []
         self.streams: set[asyncio.Queue] = set()
         self.typing = False
-        self.busy = 0  # messaggi in elaborazione
+        self._typing_timer: asyncio.TimerHandle | None = None
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as f:
                 for line in f:
@@ -82,8 +90,11 @@ class Conversation:
     def after(self, last_id: int) -> list[dict]:
         return [m for m in self.messages if m["id"] > last_id]
 
-    def append(self, sender: str, text: str) -> dict:
-        msg = {"id": self.last_id + 1, "from": sender, "text": text, "ts": _now()}
+    def has_reply_to(self, msg_id: str) -> bool:
+        return any(m.get("reply_to") == msg_id for m in reversed(self.messages))
+
+    def append(self, sender: str, text: str, **extra) -> dict:
+        msg = {"id": self.last_id + 1, "from": sender, "text": text, "ts": _now(), **extra}
         self.messages.append(msg)
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(msg, ensure_ascii=False) + "\n")
@@ -91,6 +102,11 @@ class Conversation:
         return msg
 
     def set_typing(self, value: bool):
+        if self._typing_timer is not None:
+            self._typing_timer.cancel()
+            self._typing_timer = None
+        if value:
+            self._typing_timer = asyncio.get_running_loop().call_later(TYPING_TTL, self.set_typing, False)
         if value != self.typing:
             self.typing = value
             self.broadcast("typing", {"typing": value})
@@ -101,19 +117,18 @@ class Conversation:
 
 
 class WebChat:
-    def __init__(self, data_dir: str, on_message: OnMessage, access_code: str | None = None,
+    def __init__(self, data_dir: str, submit: Submit, access_code: str | None = None,
                  secret: str | None = None, trust_proxy: bool = False):
         self.data_dir = data_dir
         # Dietro Traefik tutte le richieste arrivano dall'IP del proxy: l'IP vero è in X-Forwarded-For
         self.trust_proxy = trust_proxy
-        self.on_message = on_message
+        self.submit = submit
         self.access_code = access_code or None
         os.makedirs(data_dir, exist_ok=True)
         # Cambiare il codice d'accesso invalida tutti i cookie già emessi
         self.key = self._load_secret(secret) + b"\0" + (self.access_code or "").encode()
         self.conversations: dict[str, Conversation] = {}
         self._login_failures: dict[str, deque] = defaultdict(deque)
-        self._tasks: set[asyncio.Task] = set()
 
     def _load_secret(self, secret: str | None) -> bytes:
         if secret:
@@ -164,27 +179,34 @@ class WebChat:
 
     def _release(self, conv: Conversation):
         """Libera la memoria di una conversazione che nessuno sta guardando: resta su disco."""
-        if not conv.streams and not conv.busy:
+        if not conv.streams and not conv.typing:
             self.conversations.pop(conv.chat_id, None)
 
-    async def _process(self, conv: Conversation, text: str):
-        conv.busy += 1
-
-        async def send(reply: str):
-            conv.set_typing(False)
-            conv.append("bot", reply)
-
-        async def typing():
-            conv.set_typing(True)
-
+    def deliver(self, chat_id: str, text: str, in_reply_to: str | None = None) -> bool:
+        """Aggiunge una risposta del bot. Una risposta già presente (stesso `in_reply_to`, consegnata
+        di nuovo dalla coda dopo un riavvio) non viene duplicata: restituisce False."""
+        if not CHAT_ID_RE.match(chat_id):
+            raise ValueError(f"chat_id non valido: {chat_id!r}")
+        conv = self.conversation(chat_id)
         try:
-            await self.on_message(conv.chat_id, text, send, typing)
-        except Exception:
-            log.exception("Errore nella gestione del messaggio web: chat_id=%s", conv.chat_id)
-        finally:
-            conv.busy -= 1
+            if in_reply_to and conv.has_reply_to(in_reply_to):
+                return False
             conv.set_typing(False)
+            conv.append("bot", text, **({"reply_to": in_reply_to} if in_reply_to else {}))
+            return True
+        finally:
             self._release(conv)
+
+    def notify(self, chat_id: str, kind: str, text: str | None = None):
+        """Eventi del core senza garanzie: "typing" o "wait" (avviso che la risposta tarda)."""
+        if not CHAT_ID_RE.match(chat_id):
+            return
+        conv = self.conversation(chat_id)
+        if kind == "wait" and text:
+            conv.append("bot", text)
+        if kind in ("typing", "wait"):
+            conv.set_typing(True)
+        self._release(conv)
 
     # --- HTTP ----------------------------------------------------------------
 
@@ -268,11 +290,17 @@ class WebChat:
         if len(text) > MAX_TEXT_CHARS:
             raise web.HTTPRequestEntityTooLarge(max_size=MAX_TEXT_CHARS, actual_size=len(text),
                                                 text="Messaggio troppo lungo")
+        text = text.strip()
+        msg_id = uuid.uuid4().hex
+        try:
+            await self.submit(chat_id, text, msg_id)
+        except Exception:
+            log.exception("Messaggio web non messo in coda: chat_id=%s", chat_id)
+            raise web.HTTPServiceUnavailable(text="Servizio momentaneamente non disponibile: riprova")
+        # In cronologia solo dopo che la coda l'ha accettato: ciò che l'utente vede verrà elaborato
         conv = self.conversation(chat_id)
-        msg = conv.append("user", text.strip())
-        task = asyncio.create_task(self._process(conv, msg["text"]))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        msg = conv.append("user", text, msg_id=msg_id)
+        self._release(conv)
         return web.json_response(msg, status=201)
 
     async def events(self, request: web.Request) -> web.StreamResponse:
@@ -327,13 +355,7 @@ class WebChat:
         app.router.add_get("/api/messages", self.messages)
         app.router.add_post("/api/messages", self.post_message)
         app.router.add_get("/api/events", self.events)
-        app.on_shutdown.append(self._shutdown)
         return app
-
-    async def _shutdown(self, _app):
-        for task in list(self._tasks):
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
 
 
 def _sse(event: str, data: dict, event_id: int | None = None) -> bytes:

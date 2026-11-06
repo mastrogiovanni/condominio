@@ -3,7 +3,7 @@
 //   stdout -> {type:"status", state, qr, me} | {type:"message", ...} | {type:"send_result", id, ok, error}
 //   stdin  <- {type:"send", id, jid, text}
 // stdout è riservato al protocollo: i log vanno su stderr.
-// Il ponte non decide chi è autorizzato: lo fa bot.py, come per Telegram.
+// Il ponte non decide chi è autorizzato: lo fa bot_whatsapp.py, come bot_telegram.py per Telegram.
 
 import fs from 'node:fs'
 import path from 'node:path'

@@ -1,8 +1,48 @@
 # Assistente del Condominio
 
 Due bot, uno su Telegram e uno su WhatsApp, e una chat web installabile sul telefono rispondono alle
-domande dei condomini consultando i documenti in `documenti/`, con la stessa logica. Un'interfaccia web mostra lo stato dei due bot, il QR
+domande dei condomini consultando i documenti in `documenti/`, con la stessa logica. Un'interfaccia web mostra lo stato dei bot, il QR
 per collegare WhatsApp e i messaggi ricevuti con l'analisi e la risposta.
+
+## Architettura
+
+Ogni componente gira nel suo container e comunica con gli altri solo attraverso una coda
+(NATS con JetStream, su disco):
+
+```
+ telegram ─┐                                       ┌─► telegram
+ whatsapp ─┼─► condominio.in.<canale> ─► core ─► condominio.out.<canale> ─┼─► whatsapp
+ web ──────┘    (stream CONDOMINIO_IN)    │    (stream CONDOMINIO_OUT)    └─► web
+                                       Pi + db
+```
+
+- **Bot** (`bot_telegram.py`, `bot_whatsapp.py`, `bot_web.py`): ricevono i messaggi dal canale, decidono
+  chi è autorizzato e li mettono in coda con un id stabile (`telegram:<chat>:<messaggio>`,
+  `whatsapp:<jid>:<id>`, `web:<uuid>`) e l'indirizzo a cui rispondere (`reply_to`, es.
+  `whatsapp:39333…@s.whatsapp.net`). Ognuno consuma solo le risposte del proprio canale.
+- **Core** (`core.py`): preleva i messaggi, applica limiti e validazione, fa rispondere Pi nella sessione
+  della conversazione e mette in coda la risposta con lo stesso `reply_to`. Ospita anche la dashboard.
+- **db**: archivio dei messaggi e registro che impedisce di elaborare due volte lo stesso messaggio.
+- **nats**: la coda.
+
+### Cosa succede se qualcosa si ferma
+
+| Si ferma… | Effetto |
+|---|---|
+| il core (anche durante una risposta) | I messaggi restano in coda. Un messaggio a cui Pi stava rispondendo viene elaborato di nuovo al riavvio: è considerato consegnato solo quando la risposta è salvata nel database. Dopo `CORE_MAX_ATTEMPTS` tentativi interrotti l'utente riceve il messaggio di errore |
+| il core dopo aver calcolato la risposta | Alla riconsegna la risposta salvata viene ripubblicata **senza** interpellare di nuovo Pi |
+| un bot | Le risposte per quel canale restano in coda e vengono consegnate alla ripartenza; gli altri canali funzionano |
+| WhatsApp scollegato, token Telegram errato | Le risposte attendono in coda finché il canale non torna disponibile |
+| NATS | La chat web risponde 503 (il messaggio non compare come inviato); Telegram non conferma gli aggiornamenti e li rilegge; WhatsApp ritenta la pubblicazione |
+| il database | Il core rimette i messaggi in coda e riprova |
+
+Un messaggio pubblicato due volte con lo stesso id (es. dopo un riavvio del bot) viene scartato da
+JetStream entro `NATS_DUPLICATE_WINDOW` (24 ore) e, oltre, riconosciuto dal database. Garanzie non
+assolute: se un bot si ferma tra l'invio di una risposta e la conferma alla coda, quella risposta
+può arrivare due volte (la chat web lo evita: riconosce le risposte già mostrate); un messaggio
+WhatsApp ricevuto mentre il container del bot si sta arrestando e NATS è irraggiungibile va perso,
+perché WhatsApp non lo ripropone. "Sta scrivendo" e l'avviso di attesa non passano dalla coda
+persistente: se si perdono, non è un problema.
 
 ## Avvio
 
@@ -11,7 +51,7 @@ cp .env.example .env     # se non esiste già; poi compila le chiavi
 docker compose up -d --build
 ```
 
-Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
+Vengono avviati `nats`, `db`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
 <http://localhost:8088> (o `https://mastrogiovanni.ddns.net/admin/`) e inquadra il QR (**Impostazioni → Dispositivi collegati →
 Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non serve rifarlo.
 
@@ -48,8 +88,8 @@ compaiono solo numero e nome, senza il testo, così si può copiare il numero da
 gestiti solo i messaggi di testo in chat private: gruppi, foto e vocali sono ignorati.
 
 Su Telegram valgono `ALLOWED_USER_IDS` e `ALLOWED_CHAT_IDS` (vuote = chiunque). Senza `BOT_API_KEY`
-il bot Telegram resta spento. Non avviare anche `./run.sh` con lo stesso token: Telegram consente un
-solo processo in ascolto.
+il bot Telegram resta spento. Non avviare anche `./run.sh telegram` con lo stesso token: Telegram
+consente un solo processo in ascolto.
 
 > **Numero WhatsApp:** Baileys è un client non ufficiale e Meta ne vieta l'uso, quindi il numero può
 > essere sospeso. Meglio un numero dedicato.
@@ -86,7 +126,7 @@ il server come sottoprocesso.
 L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata o tentativi esauriti):
 
 ```bash
-docker compose exec bot rm /data/pi-agent/sessions/chat-<id>/identita-portale.json
+docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.json
 ```
 
 `<id>` è l'id della chat Telegram, `wa-<numero>` per WhatsApp oppure `web-<codice>` per la chat web
@@ -96,9 +136,26 @@ il portale.
 ## Comandi utili
 
 ```bash
-docker compose logs -f bot    # log
-docker compose down           # ferma (dati conservati)
-docker compose down -v        # ferma e CANCELLA messaggi, sessioni Pi e collegamento WhatsApp
+docker compose logs -f core whatsapp telegram web   # log
+docker compose restart core   # i messaggi in arrivo nel frattempo attendono in coda
+docker compose down           # ferma (dati e code conservati)
+docker compose down -v        # ferma e CANCELLA messaggi, code, sessioni Pi e collegamento WhatsApp
+```
+
+Senza Docker: `./run.sh core|telegram|whatsapp|web`, con NATS e PostgreSQL raggiungibili
+(`docker compose up -d nats db` e le relative porte, `NATS_URL`, `DATABASE_URL`).
+
+### Aggiornamento dalla versione con un solo container
+
+Il database, le sessioni Pi (volume `pi-agent`) e il collegamento WhatsApp restano validi. Le
+conversazioni della chat web e la chiave dei cookie erano in `pi-agent/webchat` e ora sono nel
+volume `webchat-data`: per non perderle, copiarle una volta dopo il primo avvio:
+
+```bash
+docker compose stop web
+docker run --rm -v condominio_pi-agent:/old -v condominio_webchat-data:/new alpine \
+  sh -c 'cp -a /old/webchat/. /new/ && chown -R 1000:1000 /new'
+docker compose start web
 ```
 
 I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono subito, senza ricostruire.
@@ -107,12 +164,16 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 
 | Percorso | Contenuto |
 |---|---|
-| `bot.py` | Avvio e percorso dei messaggi, sessioni Pi |
+| `bus.py` | Coda NATS JetStream: stream, formato dei messaggi, consumo affidabile |
+| `core.py` | Core: dalla coda a Pi e ritorno, idempotenza |
+| `pi_harness.py` | Processi Pi in modalità RPC, uno per conversazione |
+| `channel.py` | Parte comune dei bot: consegna delle risposte, eventi, stato |
+| `bot_telegram.py` | Bot Telegram |
+| `bot_whatsapp.py`, `whatsapp.py`, `whatsapp-bridge/` | Bot WhatsApp e ponte Baileys (Node) come sottoprocesso |
+| `bot_web.py`, `webchat.py`, `webchat/` | Chat web per i condomini (PWA) |
 | `security.py` | Accessi, limiti, validazione, filtro dell'output |
-| `whatsapp.py`, `whatsapp-bridge/` | Ponte WhatsApp (Baileys, Node) come sottoprocesso |
 | `store.py` | Archivio dei messaggi su PostgreSQL |
-| `dashboard.py`, `web/` | Interfaccia web di amministrazione |
-| `webchat.py`, `webchat/` | Chat web per i condomini (PWA) |
+| `dashboard.py`, `web/` | Interfaccia web di amministrazione (nel core) |
 | `harness/` | Prompt, skill, guardia di Pi e collegamento al portale (`cedhouse.ts`) |
 | `mcp/` | Server MCP del portale CedHouse |
 | `whatsapp-echo/` | Vecchio bot "eco", indipendente da questo |

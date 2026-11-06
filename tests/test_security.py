@@ -57,7 +57,7 @@ class TestSecurity(unittest.TestCase):
     def test_pi_env_and_command(self):
         with mock.patch.dict(os.environ, {"BOT_API_KEY": "telegram-token", "OPENROUTER_API_KEY": "or-key",
                                           "AWS_SECRET_ACCESS_KEY": "aws"}):
-            import bot
+            import pi_harness as bot
             env = bot._pi_env()
         self.assertNotIn("BOT_API_KEY", env)            # il token Telegram non arriva a Pi
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)  # né altre credenziali del sistema
@@ -77,7 +77,7 @@ class TestSecurity(unittest.TestCase):
 
 
     def test_cedhouse_env(self):
-        import bot
+        import pi_harness as bot
         with mock.patch.object(bot, "CEDHOUSE_ENABLED", True), \
              mock.patch.dict(os.environ, {"CEDHOUSE_USERNAME": "u", "CEDHOUSE_PASSWORD": "p", "BOT_API_KEY": "t"}):
             env = bot._pi_env("/tmp/sessione")

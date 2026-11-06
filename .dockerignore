@@ -3,7 +3,14 @@
 *
 !pyproject.toml
 !uv.lock
-!bot.py
+!config.py
+!bus.py
+!channel.py
+!core.py
+!pi_harness.py
+!bot_telegram.py
+!bot_whatsapp.py
+!bot_web.py
 !security.py
 !store.py
 !whatsapp.py

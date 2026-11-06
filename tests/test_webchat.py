@@ -1,4 +1,4 @@
-"""Chat web: cookie firmato, codice d'accesso, cronologia, eventi SSE e collegamento a process_message."""
+"""Chat web: cookie firmato, codice d'accesso, cronologia, eventi SSE, messa in coda e consegna delle risposte."""
 import asyncio
 import json
 import tempfile
@@ -19,13 +19,14 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.tmp.cleanup()
 
-    async def make_client(self, access_code=None, on_message=None):
-        async def echo(chat_id, text, send, typing):
-            self.calls.append((chat_id, text))
-            await typing()
-            await send(f"Risposta a: {text}")
+    async def make_client(self, access_code=None, submit=None):
+        async def echo(chat_id, text, msg_id):
+            """Come la coda più il core: accetta il messaggio e la risposta arriva subito dopo."""
+            self.calls.append((chat_id, text, msg_id))
+            loop = asyncio.get_running_loop()
+            loop.call_soon(self.chat.deliver, chat_id, f"Risposta a: {text}", "web:" + msg_id)
 
-        self.chat = webchat.WebChat(self.tmp.name, on_message or echo, access_code=access_code)
+        self.chat = webchat.WebChat(self.tmp.name, submit or echo, access_code=access_code)
         client = TestClient(TestServer(self.chat.build_app()))
         await client.start_server()
         return client
@@ -49,7 +50,7 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cookie["samesite"], "Strict")
 
         self.assertEqual((await self.post("Quando passa l'ascensore?")).status, 201)
-        await self.wait_for(lambda: not self.chat._tasks)
+        await self.wait_for(lambda: len(self.chat.conversation(self.calls[0][0]).messages) == 2)
         data = await (await self.client.get("/api/messages")).json()
         self.assertEqual([(m["id"], m["from"], m["text"]) for m in data["messages"]],
                          [(1, "user", "Quando passa l'ascensore?"), (2, "bot", "Risposta a: Quando passa l'ascensore?")])
@@ -60,7 +61,7 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
     async def test_same_cookie_same_conversation_after_restart(self):
         await self.client.get("/api/session")
         await self.post("Prima domanda")
-        await self.wait_for(lambda: not self.chat._tasks)
+        await self.wait_for(lambda: len(self.chat.conversation(self.calls[0][0]).messages) == 2)
         cookie = self.client.session.cookie_jar.filter_cookies(self.client.make_url("/"))[webchat.COOKIE_NAME].value
         await self.client.close()
 
@@ -148,15 +149,11 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(path)).status, 404, path)
 
     async def test_events_stream(self):
-        release = asyncio.Event()
-
-        async def slow(chat_id, text, send, typing):
-            await typing()
-            await release.wait()
-            await send("Fatto")
+        async def queue_only(chat_id, text, msg_id):
+            self.calls.append((chat_id, text, msg_id))
 
         await self.client.close()
-        self.client = await self.make_client(on_message=slow)
+        self.client = await self.make_client(submit=queue_only)
         await self.client.get("/api/session")
         await self.post("Prima")  # id 1, già nella cronologia: arriva subito dallo stream
         res = await self.client.get("/api/events", params={"after": 0})
@@ -176,12 +173,38 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
 
         event, data = await next_event()
         self.assertEqual((event, data["text"]), ("message", "Prima"))
+        self.assertEqual(await next_event(), ("typing", {"typing": False}))
+        chat_id, _, msg_id = self.calls[0]
+        self.chat.notify(chat_id, "typing")  # evento del core
         self.assertEqual(await next_event(), ("typing", {"typing": True}))
-        release.set()
+        self.chat.deliver(chat_id, "Fatto", "web:" + msg_id)  # risposta dalla coda
         self.assertEqual(await next_event(), ("typing", {"typing": False}))
         event, data = await next_event()
         self.assertEqual((event, data["from"], data["text"], data["id"]), ("message", "bot", "Fatto", 2))
         res.close()
+
+    async def test_queue_down_returns_503_and_nothing_is_shown(self):
+        async def down(chat_id, text, msg_id):
+            raise OSError("NATS non raggiungibile")
+
+        await self.client.close()
+        self.client = await self.make_client(submit=down)
+        await self.client.get("/api/session")
+        self.assertEqual((await self.post("Ciao")).status, 503)
+        data = await (await self.client.get("/api/messages")).json()
+        self.assertEqual(data["messages"], [])
+
+    async def test_redelivered_reply_is_not_duplicated(self):
+        await self.client.get("/api/session")
+        await self.post("Ciao")
+        chat_id, _, msg_id = self.calls[0]
+        await self.wait_for(lambda: len(self.chat.conversation(chat_id).messages) == 2)
+        self.assertFalse(self.chat.deliver(chat_id, "Risposta a: Ciao", "web:" + msg_id))
+        self.chat.notify(chat_id, "wait", "Un attimo…")
+        texts = [m["text"] for m in self.chat.conversation(chat_id).messages]
+        self.assertEqual(texts, ["Ciao", "Risposta a: Ciao", "Un attimo…"])
+        with self.assertRaises(ValueError):
+            self.chat.deliver("../../etc/passwd", "x")
 
 
 if __name__ == "__main__":
