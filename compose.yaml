@@ -1,3 +1,9 @@
+# Traefik pubblica su https://${PUBLIC_HOST} (default mastrogiovanni.ddns.net), certificato Let's Encrypt:
+#   /        chat web dei condomini (PWA)
+#   /admin/  interfaccia di amministrazione, protetta da password (DASHBOARD_BASIC_AUTH)
+# Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in .env
+# ACME_EMAIL e DASHBOARD_BASIC_AUTH (vedi .env.example).
+
 services:
   db:
     image: postgres:17-alpine
@@ -23,11 +29,14 @@ services:
     environment:
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       DASHBOARD_PORT: "8080" # porta interna: quella esterna è sotto, in "ports"
+      WEBCHAT_PORT: "8081"
+      WEBCHAT_TRUST_PROXY: "true" # IP del condomino da X-Forwarded-For, scritto da Traefik
     depends_on:
       db:
         condition: service_healthy
     ports:
       # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini
+      # (da fuori: https://${PUBLIC_HOST}/admin/, con password). La chat web passa solo da Traefik.
       - "127.0.0.1:${DASHBOARD_PORT:-8088}:8080"
     volumes:
       - ./documenti:/app/documenti:ro
@@ -37,8 +46,60 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    labels:
+      - "traefik.enable=true"
+      # Chat web: tutto l'host
+      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`)"
+      - "traefik.http.routers.condominio-chat.entrypoints=websecure"
+      - "traefik.http.routers.condominio-chat.tls=true"
+      - "traefik.http.routers.condominio-chat.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.condominio-chat.service=condominio-chat"
+      - "traefik.http.services.condominio-chat.loadbalancer.server.port=8081"
+      # Amministrazione sotto /admin (regola più lunga: ha la precedenza sulla chat)
+      - "traefik.http.routers.condominio-admin.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`) && PathPrefix(`/admin`)"
+      - "traefik.http.routers.condominio-admin.entrypoints=websecure"
+      - "traefik.http.routers.condominio-admin.tls=true"
+      - "traefik.http.routers.condominio-admin.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.condominio-admin.service=condominio-admin"
+      - "traefik.http.routers.condominio-admin.middlewares=condominio-admin-auth,condominio-admin-slash,condominio-admin-strip"
+      - "traefik.http.services.condominio-admin.loadbalancer.server.port=8080"
+      # Utente e hash bcrypt (htpasswd -nB admin), tra apici singoli in .env
+      - "traefik.http.middlewares.condominio-admin-auth.basicauth.users=${DASHBOARD_BASIC_AUTH:?Imposta DASHBOARD_BASIC_AUTH in .env (vedi .env.example)}"
+      - "traefik.http.middlewares.condominio-admin-auth.basicauth.removeheader=true"
+      # /admin -> /admin/: le pagine usano indirizzi relativi
+      - "traefik.http.middlewares.condominio-admin-slash.redirectregex.regex=^(https?://[^/]+/admin)$$"
+      - "traefik.http.middlewares.condominio-admin-slash.redirectregex.replacement=$${1}/"
+      - "traefik.http.middlewares.condominio-admin-strip.stripprefix.prefixes=/admin"
+
+  traefik:
+    image: traefik:v3.3
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Socket Docker in sola lettura: Traefik legge le etichette dei container
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Certificati Let's Encrypt
+      - traefik-certs:/letsencrypt
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      # HTTP: solo per la verifica di Let's Encrypt e il rinvio a HTTPS
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.web.http.redirections.entrypoint.permanent=true
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge=true
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Imposta ACME_EMAIL in .env}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+    depends_on:
+      - bot
 
 volumes:
   db-data:
   pi-agent:
   whatsapp-auth:
+  traefik-certs:

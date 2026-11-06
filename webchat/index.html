@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Condominio</title>
+<meta name="description" content="Chat con l'assistente del condominio">
+<meta name="theme-color" content="#008069" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202c33" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Condominio">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <img class="avatar" src="/icon.svg" alt="">
+    <div class="title">
+      <h1>Condominio</h1>
+      <p id="status">Assistente del condominio</p>
+    </div>
+  </header>
+
+  <main id="chat" class="chat" aria-live="polite">
+    <div class="notice">🔒 Qui puoi chiedere informazioni su avvisi, regolamento, spese e contatti del condominio.</div>
+    <div id="list"></div>
+    <div id="typing" class="msg in typing" hidden><span></span><span></span><span></span></div>
+  </main>
+
+  <form id="composer" class="composer" hidden>
+    <textarea id="input" rows="1" placeholder="Scrivi un messaggio" maxlength="4000" aria-label="Messaggio" enterkeyhint="send"></textarea>
+    <button id="send" type="submit" aria-label="Invia" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1.1 21.8 23 12 1.1 2.2 1 9.8l15.6 2.2L1 14.2z"/></svg>
+    </button>
+  </form>
+
+  <form id="login" class="login" hidden>
+    <img src="/icon.svg" alt="" width="96" height="96">
+    <h2>Benvenuto</h2>
+    <p>Inserisci il codice d'accesso ricevuto dall'amministratore.</p>
+    <input id="code" type="password" autocomplete="one-time-code" placeholder="Codice d'accesso" required>
+    <p id="login-error" class="error" hidden></p>
+    <button type="submit">Entra</button>
+  </form>
+</div>
+</body>
+</html>

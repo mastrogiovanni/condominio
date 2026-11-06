@@ -66,9 +66,28 @@ class TestSecurity(unittest.TestCase):
         for flag in ("--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates"):
             self.assertIn(flag, cmd)
         tools = cmd[cmd.index("--tools") + 1].split(",")
-        self.assertEqual(set(tools), {"read", "elenca_documenti", "cerca_documenti", "leggi_documento"})
+        base = {"read", "elenca_documenti", "cerca_documenti", "leggi_documento"}
+        if bot.CEDHOUSE_ENABLED:
+            self.assertEqual(set(tools), base | set(bot.CEDHOUSE_TOOLS))
+            self.assertIn(os.path.join(bot.HARNESS_DIR, "cedhouse.ts"), cmd)
+        else:
+            self.assertEqual(set(tools), base)
         # sessioni separate per chat
         self.assertNotEqual(bot.PiSession(1).session_dir, bot.PiSession(2).session_dir)
+
+
+    def test_cedhouse_env(self):
+        import bot
+        with mock.patch.object(bot, "CEDHOUSE_ENABLED", True), \
+             mock.patch.dict(os.environ, {"CEDHOUSE_USERNAME": "u", "CEDHOUSE_PASSWORD": "p", "BOT_API_KEY": "t"}):
+            env = bot._pi_env("/tmp/sessione")
+        self.assertEqual(env["CEDHOUSE_PASSWORD"], "p")  # serve all'estensione per avviare il server MCP
+        self.assertEqual(env["CONDOMINIO_SESSION_DIR"], "/tmp/sessione")
+        self.assertNotIn("BOT_API_KEY", env)
+        # mai il soggetto o il condominio dall'ambiente del bot: li decide l'identificazione
+        self.assertNotIn("CEDHOUSE_SOGGETTO", env)
+        with mock.patch.object(bot, "CEDHOUSE_ENABLED", False), mock.patch.dict(os.environ, {"CEDHOUSE_PASSWORD": "p"}):
+            self.assertNotIn("CEDHOUSE_PASSWORD", bot._pi_env("/tmp/sessione"))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,26 @@
+[project]
+name = "cedhouse-mcp"
+version = "0.1.0"
+description = "Server MCP (sola lettura) per il portale condomini CedHouse Suite (cfp.cedhousesuite.it)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.2",
+    "httpx>=0.27",
+    "beautifulsoup4>=4.12",
+    "pypdf>=5.0",
+    "python-dotenv>=1.0",
+]
+
+[project.scripts]
+cedhouse-mcp = "cedhouse_mcp.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cedhouse_mcp"]
