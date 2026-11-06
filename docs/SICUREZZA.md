@@ -88,6 +88,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 
 | Variabile | Default | Descrizione |
 |---|---|---|
+| `WHATSAPP_ENABLED` / `TELEGRAM_ENABLED` | `true` | `false` (o `0`, `no`, `off`) spegne il canale |
 | `BOT_API_KEY` | — | Token Telegram (non viene passato a Pi); senza, il canale resta spento |
 | `OPENROUTER_API_KEY` | — | Chiave del provider LLM |
 | `PI_PROVIDER` / `PI_MODEL` | — | Provider e modello |
