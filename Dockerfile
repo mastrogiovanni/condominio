@@ -31,7 +31,7 @@ COPY mcp/pyproject.toml mcp/uv.lock mcp/README.md mcp/
 RUN cd mcp && uv sync --frozen --no-dev --no-install-project --python 3.12
 COPY mcp/src mcp/src
 RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/python -c "import cedhouse_mcp.server"
-COPY core.py pi_harness.py store.py dashboard.py ./
+COPY core.py pi_harness.py store.py dashboard.py email_layout.py ./
 COPY web web
 COPY harness harness
 # Punti di montaggio: i volumi nominati ereditano il proprietario da qui

@@ -141,6 +141,9 @@ conversazione nuova, con l'identità già nota.
   non lo vede mai: chi si spaccia per un altro condomino non riceve i suoi dati in chat, e la mail
   va al vero intestatario.
 - La bozza resta nella cartella Bozze: l'amministrazione la rivede e la invia.
+- L'email ha una versione HTML impaginata (intestazione, paragrafi, elenchi di importi e scadenze)
+  e una in testo semplice: le webmail aprono le bozze in un editor HTML, dove il solo testo
+  perderebbe gli a capo (`email_layout.py`).
 - Domande di chiarimento, rifiuti e risposte a chi non è identificato restano in chat; se in
   anagrafica non c'è un'email, la risposta arriva in chat.
 - `EMAIL_ANSWERS_ENABLED=false` torna alle risposte in chat. Avviso e firma si cambiano con

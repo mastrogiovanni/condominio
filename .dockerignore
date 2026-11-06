@@ -7,6 +7,7 @@
 !bus.py
 !channel.py
 !core.py
+!email_layout.py
 !pi_harness.py
 !bot_telegram.py
 !bot_whatsapp.py

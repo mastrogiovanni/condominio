@@ -363,13 +363,17 @@ export default async function (pi: ExtensionAPI) {
       promptSnippet: "Invia per email al condomino identificato la risposta definitiva e chiude la conversazione",
       promptGuidelines: [
         "Con un condomino identificato, quando hai la risposta definitiva e completa non scriverla in chat: chiama invia_risposta_email con un oggetto breve e il testo completo della risposta.",
-        "Il testo dell'email è testo semplice e completo: saluto, risposta con importi, date e fonti, saluti finali. Non usare markdown.",
+        "Il testo dell'email va su più righe: saluto, paragrafi brevi separati da una riga vuota, elenchi (importi, scadenze) con una voce per riga che inizia con '- ', fonte, saluti finali. Niente tabelle né titoli markdown.",
         "Dopo invia_risposta_email scrivi solo una breve frase di congedo: il sistema avvisa il condomino che riceverà l'email.",
         "Le domande di chiarimento e i rifiuti restano in chat: invia_risposta_email serve solo per la risposta definitiva.",
       ],
       parameters: Type.Object({
         oggetto: Type.String({ description: "Oggetto dell'email, es. 'Rate condominiali da pagare'", minLength: 3, maxLength: 120 }),
-        testo: Type.String({ description: "Testo completo dell'email con la risposta definitiva", minLength: 10, maxLength: 20000 }),
+        testo: Type.String({
+          description: "Testo completo dell'email, su più righe: saluto, paragrafi separati da una riga vuota, " +
+            "elenchi con una voce per riga che inizia con '- ', saluti finali",
+          minLength: 10, maxLength: 20000,
+        }),
       }),
       async execute(_id, params) {
         if (!identity.soggetto) {
@@ -395,7 +399,8 @@ export default async function (pi: ExtensionAPI) {
             `Email con la risposta programmata per ${maskEmail(email)}. La conversazione verrà chiusa: ` +
             "scrivi solo una breve frase di congedo, senza ripetere la risposta." }],
           // Solo per il core (pi_harness.py): il modello non vede i details
-          details: { email: { to: email, subject: oggetto, body: params.testo, soggetto: identity.soggetto } },
+          details: { email: { to: email, subject: oggetto, body: params.testo, soggetto: identity.soggetto,
+            condominio: identity.condominio } },
         };
       },
     });

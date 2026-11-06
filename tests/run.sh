@@ -14,7 +14,7 @@ PIDIR="$PIDIR" PROJECT_DIR="$PWD" CONDOMINIO_DOCS_DIR="$PWD/documenti" \
 echo; echo "== Server MCP CedHouse (parser)"
 (cd mcp && uv run pytest -q)
 echo; echo "== Controlli lato core e bot"
-BOT_API_KEY=test uv run python -m unittest tests.test_security tests.test_pipeline tests.test_dashboard tests.test_webchat tests.test_email -v
+BOT_API_KEY=test uv run python -m unittest tests.test_security tests.test_pipeline tests.test_dashboard tests.test_webchat tests.test_email tests.test_email_layout -v
 echo; echo "== Coda NATS JetStream (integrazione)"
 if [ -n "$NATS_TEST_URL" ]; then
   BOT_API_KEY=test uv run python -m unittest tests.test_bus tests.test_email -v

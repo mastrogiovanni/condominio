@@ -30,6 +30,7 @@ from config import setup_logging
 setup_logging()
 
 import dashboard  # noqa: E402
+import email_layout  # noqa: E402
 import pi_harness  # noqa: E402
 from bus import IN_PREFIX, IN_STREAM, SOURCES, Bus, EmailDraft, Inbound, Outbound, consume  # noqa: E402
 from pi_harness import PiResult, SessionPool  # noqa: E402
@@ -64,10 +65,12 @@ EMAIL_CLOSING_MESSAGE = os.getenv(
     "all'indirizzo {email} registrato presso l'amministrazione, con tutte le informazioni. "
     "Questa conversazione è chiusa: per una nuova richiesta può scriverci di nuovo.",
 )
+# Nota in fondo all'email (testo e HTML); "\n" per andare a capo
 EMAIL_FOOTER = os.getenv(
     "EMAIL_FOOTER",
-    "\n\n--\nRisposta preparata dall'Assistente del Condominio alla richiesta inviata in chat.",
-)
+    "Risposta preparata dall'Assistente del Condominio alla richiesta inviata in chat.\n"
+    "Per altre domande può scriverci di nuovo in chat o contattare l'amministratore.",
+).replace("\\n", "\n")
 
 
 def mask_email(address: str) -> str:
@@ -211,11 +214,15 @@ class Core:
     async def _schedule_email(self, m: Inbound, email: dict) -> str:
         """Mette in coda la bozza con la risposta; ritorna il messaggio di chiusura per la chat.
         Se la coda non risponde solleva un'eccezione: il messaggio verrà rielaborato."""
+        subject = self.output_filter.apply(email["subject"]).strip()[:200]
+        body = self.output_filter.apply(email["body"])
+        condominio = email.get("condominio") if isinstance(email.get("condominio"), str) else None
         draft = EmailDraft(
             id="answer:" + m.id,
             to=[email["to"].strip()],
-            subject=self.output_filter.apply(email["subject"]).strip()[:200],
-            body=self.output_filter.apply(email["body"]).strip() + EMAIL_FOOTER,
+            subject=subject,
+            body=email_layout.render_text(body, EMAIL_FOOTER),
+            html=email_layout.render_html(body, subject, EMAIL_FOOTER, condominio),
         )
         await self.bus.publish_email_draft(draft)
         log.info("EMAIL QUEUED: %s -> %s", draft.id, mask_email(email["to"]))
