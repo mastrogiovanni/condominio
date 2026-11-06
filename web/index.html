@@ -70,6 +70,7 @@
 <header>
   <div class="bar">
     <h1>Assistente del Condominio</h1>
+    <a href="sessioni" style="color: var(--accent); font-size: 14px; margin-right: auto">Sessioni Pi →</a>
     <div id="conn">Connessione in corso…</div>
   </div>
 </header>
@@ -131,13 +132,15 @@ function metaLine(m) {
   return parts.join(' · ');
 }
 
+const CHANNEL_LABEL = { whatsapp: 'WhatsApp', telegram: 'Telegram', web: 'Chat web' };
+
 function renderMessage(m) {
   const card = el('article');
 
   const head = el('div', 'head');
   head.append(el('span', 'who', m.sender_name || m.sender || 'Sconosciuto'));
   if (m.sender && m.sender_name) head.append(el('span', 'num', m.sender));
-  head.append(el('span', 'chip', m.channel === 'whatsapp' ? 'WhatsApp' : 'Telegram'));
+  head.append(el('span', 'chip', CHANNEL_LABEL[m.channel] || m.channel));
   head.append(el('span', `chip ${m.status}`, STATUS_LABEL[m.status] || m.status));
   head.append(el('span', 'time', dateFmt.format(new Date(m.received_at))));
   card.append(head);
@@ -157,7 +160,7 @@ function renderMessage(m) {
 let lastMessages = null;
 
 async function refreshMessages() {
-  const res = await fetch('/api/messages');
+  const res = await fetch('api/messages');
   if (!res.ok) return;
   const body = await res.text();
   if (body === lastMessages) return; // non ridisegnare: conserva scorrimento e selezione del testo
@@ -196,7 +199,7 @@ function renderQr(qr, state) {
 }
 
 async function refresh() {
-  const res = await fetch('/api/status');
+  const res = await fetch('api/status');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const s = await res.json();
   const whatsappOn = s.state === 'open';

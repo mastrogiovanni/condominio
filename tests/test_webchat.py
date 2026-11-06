@@ -1,0 +1,188 @@
+"""Chat web: cookie firmato, codice d'accesso, cronologia, eventi SSE e collegamento a process_message."""
+import asyncio
+import json
+import tempfile
+import unittest
+
+from aiohttp.test_utils import TestClient, TestServer
+
+import webchat
+
+
+class WebChatTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.calls = []
+        self.client = await self.make_client()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+
+    async def make_client(self, access_code=None, on_message=None):
+        async def echo(chat_id, text, send, typing):
+            self.calls.append((chat_id, text))
+            await typing()
+            await send(f"Risposta a: {text}")
+
+        self.chat = webchat.WebChat(self.tmp.name, on_message or echo, access_code=access_code)
+        client = TestClient(TestServer(self.chat.build_app()))
+        await client.start_server()
+        return client
+
+    async def wait_for(self, predicate):
+        for _ in range(100):
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        self.fail("condizione non raggiunta")
+
+    async def post(self, text, client=None):
+        return await (client or self.client).post("/api/messages", json={"text": text})
+
+    async def test_cookie_and_conversation(self):
+        self.assertEqual((await self.client.get("/api/messages")).status, 401)
+        res = await self.client.get("/api/session")
+        self.assertEqual(await res.json(), {"authorized": True, "needs_code": False})
+        cookie = res.cookies[webchat.COOKIE_NAME]
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual(cookie["samesite"], "Strict")
+
+        self.assertEqual((await self.post("Quando passa l'ascensore?")).status, 201)
+        await self.wait_for(lambda: not self.chat._tasks)
+        data = await (await self.client.get("/api/messages")).json()
+        self.assertEqual([(m["id"], m["from"], m["text"]) for m in data["messages"]],
+                         [(1, "user", "Quando passa l'ascensore?"), (2, "bot", "Risposta a: Quando passa l'ascensore?")])
+        chat_id = self.calls[0][0]
+        self.assertRegex(chat_id, r"^web-[0-9a-f]{24}$")
+        self.assertNotIn(cookie.value.split(".")[0], chat_id)  # il token non finisce nei log
+
+    async def test_same_cookie_same_conversation_after_restart(self):
+        await self.client.get("/api/session")
+        await self.post("Prima domanda")
+        await self.wait_for(lambda: not self.chat._tasks)
+        cookie = self.client.session.cookie_jar.filter_cookies(self.client.make_url("/"))[webchat.COOKIE_NAME].value
+        await self.client.close()
+
+        self.client = await self.make_client()  # stesso segreto su disco: il cookie resta valido
+        self.client.session.cookie_jar.update_cookies({webchat.COOKIE_NAME: cookie})
+        data = await (await self.client.get("/api/messages")).json()
+        self.assertEqual([m["text"] for m in data["messages"]][0], "Prima domanda")
+
+        await self.post("Seconda domanda")
+        await self.wait_for(lambda: len(self.calls) == 2)
+        self.assertEqual(self.calls[0][0], self.calls[1][0])
+
+    async def test_forged_cookie_rejected(self):
+        for value in ("abc", "abc.def", f"abc.{'0' * 32}", ""):
+            self.client.session.cookie_jar.update_cookies({webchat.COOKIE_NAME: value})
+            self.assertEqual((await self.client.get("/api/messages")).status, 401, value)
+        self.assertIsNone(self.chat.chat_id_of(None))
+
+    async def test_different_browsers_different_conversations(self):
+        other = TestClient(self.client.server)
+        try:
+            for c in (self.client, other):
+                await c.get("/api/session")
+                await self.post("Ciao", c)
+            await self.wait_for(lambda: len(self.calls) == 2)
+            self.assertNotEqual(self.calls[0][0], self.calls[1][0])
+            data = await (await other.get("/api/messages")).json()
+            self.assertEqual(len(data["messages"]), 2)  # solo la propria domanda e risposta
+        finally:
+            await other.session.close()
+
+    async def test_access_code(self):
+        await self.client.close()
+        self.client = await self.make_client(access_code="1234")
+        res = await self.client.get("/api/session")
+        self.assertEqual(await res.json(), {"authorized": False, "needs_code": True})
+        self.assertNotIn(webchat.COOKIE_NAME, res.cookies)
+        self.assertEqual((await self.post("Ciao")).status, 401)
+
+        self.assertEqual((await self.client.post("/api/login", json={"code": "0000"})).status, 403)
+        self.assertEqual((await self.client.post("/api/login", json={"code": "1234"})).status, 200)
+        self.assertEqual((await self.post("Ciao")).status, 201)
+
+        # Un cookie firmato con un altro codice non vale
+        cookie = self.chat.new_cookie()
+        other = webchat.WebChat(self.tmp.name, None, access_code="9999")
+        self.assertIsNone(other.chat_id_of(cookie))
+
+    async def test_login_bruteforce_blocked(self):
+        await self.client.close()
+        self.client = await self.make_client(access_code="1234")
+        for _ in range(webchat.LOGIN_MAX_FAILURES):
+            await self.client.post("/api/login", json={"code": "x"})
+        self.assertEqual((await self.client.post("/api/login", json={"code": "1234"})).status, 429)
+
+    async def test_client_ip_behind_proxy(self):
+        await self.client.close()
+        self.client = await self.make_client(access_code="1234")
+        self.chat.trust_proxy = True
+        for _ in range(webchat.LOGIN_MAX_FAILURES):
+            await self.client.post("/api/login", json={"code": "x"},
+                                   headers={"X-Forwarded-For": "6.6.6.6, 1.1.1.1"})
+        # Il primo IP lo sceglie il client: conta solo l'ultimo, scritto dal proxy
+        blocked = await self.client.post("/api/login", json={"code": "1234"}, headers={"X-Forwarded-For": "1.1.1.1"})
+        self.assertEqual(blocked.status, 429)
+        other = await self.client.post("/api/login", json={"code": "1234"}, headers={"X-Forwarded-For": "2.2.2.2"})
+        self.assertEqual(other.status, 200)
+
+    async def test_invalid_requests(self):
+        await self.client.get("/api/session")
+        self.assertEqual((await self.client.post("/api/messages", data="text=ciao",
+                                                 headers={"Content-Type": "application/x-www-form-urlencoded"})).status, 415)
+        self.assertEqual((await self.post("   ")).status, 400)
+        self.assertEqual((await self.post("x" * (webchat.MAX_TEXT_CHARS + 1))).status, 413)
+        self.assertEqual((await self.client.post("/api/messages", json=["x"])).status, 400)
+        self.assertEqual(self.calls, [])
+
+    async def test_static_files_only(self):
+        res = await self.client.get("/")
+        self.assertEqual(res.status, 200)
+        self.assertIn("default-src 'self'", res.headers["Content-Security-Policy"])
+        for path in ("/manifest.webmanifest", "/sw.js", "/icon-192.png"):
+            self.assertEqual((await self.client.get(path)).status, 200, path)
+        for path in ("/webchat.py", "/secret", "/index.html", "/%2e%2e/webchat.py", "/api/sessions"):
+            self.assertEqual((await self.client.get(path)).status, 404, path)
+
+    async def test_events_stream(self):
+        release = asyncio.Event()
+
+        async def slow(chat_id, text, send, typing):
+            await typing()
+            await release.wait()
+            await send("Fatto")
+
+        await self.client.close()
+        self.client = await self.make_client(on_message=slow)
+        await self.client.get("/api/session")
+        await self.post("Prima")  # id 1, già nella cronologia: arriva subito dallo stream
+        res = await self.client.get("/api/events", params={"after": 0})
+        self.assertEqual(res.headers["Content-Type"], "text/event-stream")
+
+        async def next_event():
+            lines = []
+            while True:
+                line = (await asyncio.wait_for(res.content.readline(), 2)).decode().rstrip("\n")
+                if line.startswith(":"):
+                    continue
+                if not line and lines:
+                    fields = dict(l.split(": ", 1) for l in lines)
+                    return fields["event"], json.loads(fields["data"])
+                if line:
+                    lines.append(line)
+
+        event, data = await next_event()
+        self.assertEqual((event, data["text"]), ("message", "Prima"))
+        self.assertEqual(await next_event(), ("typing", {"typing": True}))
+        release.set()
+        self.assertEqual(await next_event(), ("typing", {"typing": False}))
+        event, data = await next_event()
+        self.assertEqual((event, data["from"], data["text"], data["id"]), ("message", "bot", "Fatto", 2))
+        res.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

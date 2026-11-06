@@ -1,4 +1,4 @@
-# Bot del condominio: Python (bot, interfaccia web), Node (ponte WhatsApp, Pi).
+# Bot del condominio: Python (bot, interfaccia web, server MCP CedHouse), Node (ponte WhatsApp, Pi).
 FROM node:22-bookworm-slim
 
 # Stessa versione di Pi con cui l'harness è stato provato
@@ -16,11 +16,18 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --python 3.12
 
+# Server MCP del portale CedHouse: Pi lo avvia (harness/cedhouse.ts) come /app/mcp/.venv/bin/cedhouse-mcp
+COPY mcp/pyproject.toml mcp/uv.lock mcp/README.md mcp/
+RUN cd mcp && uv sync --frozen --no-dev --no-install-project --python 3.12
+COPY mcp/src mcp/src
+RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/python -c "import cedhouse_mcp.server"
+
 COPY whatsapp-bridge/package.json whatsapp-bridge/package-lock.json whatsapp-bridge/
 RUN cd whatsapp-bridge && npm ci --omit=dev
 
-COPY bot.py security.py store.py whatsapp.py dashboard.py ./
+COPY bot.py security.py store.py whatsapp.py dashboard.py webchat.py ./
 COPY web web
+COPY webchat webchat
 COPY harness harness
 COPY whatsapp-bridge/bridge.js whatsapp-bridge/
 
@@ -33,8 +40,10 @@ ENV HOME=/home/node \
     PYTHONUNBUFFERED=1 \
     PI_CODING_AGENT_DIR=/data/pi-agent \
     WHATSAPP_AUTH_DIR=/data/whatsapp-auth \
-    DASHBOARD_PORT=8080
+    DASHBOARD_PORT=8080 \
+    WEBCHAT_PORT=8081 \
+    CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp
 
 USER node
-EXPOSE 8080
+EXPOSE 8080 8081
 CMD ["/app/.venv/bin/python", "bot.py"]

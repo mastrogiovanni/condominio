@@ -126,7 +126,7 @@ def sanitize_input(text: str) -> tuple[str | None, str | None]:
 # Filtro dell'output
 # ---------------------------------------------------------------------------
 
-_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.I)
+_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|SESSID)", re.I)
 
 
 class OutputFilter:

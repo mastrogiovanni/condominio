@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessioni Pi · Assistente del Condominio</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f4; --panel: #ffffff; --ink: #1c2321; --muted: #5f6b67; --line: #dfe3e0;
+    --accent: #0b7a5b; --accent-soft: #e0f2ec; --warn: #8a5a00; --warn-soft: #fbf0d9;
+    --err: #a8321f; --err-soft: #fae6e2; --bubble: #eef0ee; --tool: #eef1f8; --tool-ink: #34508a;
+    --code: #f7f8f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141817; --panel: #1d2221; --ink: #e8ecea; --muted: #9aa5a1; --line: #2f3634;
+      --accent: #4cc9a4; --accent-soft: #17352c; --warn: #e7b95c; --warn-soft: #3a2f15;
+      --err: #f08d7b; --err-soft: #3d1f1a; --bubble: #272d2b; --tool: #1f2636; --tool-ink: #9db6ec;
+      --code: #171b1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  [hidden] { display: none !important; }
+  a { color: var(--accent); }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  .bar { padding: 12px 20px; display: flex; gap: 16px; align-items: baseline; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .bar nav { margin-left: auto; font-size: 14px; }
+
+  .layout { display: grid; grid-template-columns: 330px 1fr; min-height: calc(100vh - 50px); }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } aside { max-height: 40vh; } }
+  aside { border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto;
+          position: sticky; top: 50px; height: calc(100vh - 50px); }
+  .search { padding: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+  .search input { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px;
+                  background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; }
+  .search .tot { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+  .item { display: block; padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer;
+          color: inherit; text-decoration: none; }
+  .item:hover { background: var(--bg); }
+  .item.sel { background: var(--accent-soft); }
+  .item .row { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+  .item .chat { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .cost { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .item .snip { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0; }
+  .item .sub { font-size: 12px; color: var(--muted); }
+
+  main { padding: 20px; min-width: 0; }
+  .wrap { max-width: 980px; margin: auto; }
+  .empty { color: var(--muted); text-align: center; padding: 60px 0; }
+  .title { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 12px; }
+  .title h2 { margin: 0; font-size: 18px; }
+  .title .file { color: var(--muted); font-size: 12.5px; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+  .tools { margin-left: auto; display: flex; gap: 14px; font-size: 13.5px; color: var(--muted); align-items: center; }
+  .tools button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line);
+                  background: var(--panel); color: var(--ink); cursor: pointer; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .stat .k { color: var(--muted); font-size: 12.5px; }
+  .stat .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .stat .d { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  table.costs { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line);
+                border-radius: 10px; overflow: hidden; font-size: 13px; margin-bottom: 18px; font-variant-numeric: tabular-nums; }
+  table.costs th, table.costs td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+  table.costs th:first-child, table.costs td:first-child { text-align: left; }
+  table.costs th { color: var(--muted); font-weight: 600; background: var(--bg); }
+  table.costs tr:last-child td { border-bottom: 0; font-weight: 650; }
+
+  .turn { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; overflow: hidden; }
+  .turn-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 10px 16px;
+               border-bottom: 1px solid var(--line); background: var(--bg); font-size: 13.5px; }
+  .turn-head b { font-size: 14.5px; }
+  .turn-head .right { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .turn-body { padding: 12px 16px; }
+  .label { font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 0 0 4px; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 8px; padding: 8px 12px; }
+  .q { background: var(--bubble); }
+  .a { background: var(--accent-soft); }
+  .block { margin-bottom: 12px; }
+
+  .step { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; margin: 12px 0; }
+  .step.error { border-left-color: var(--err); }
+  .step-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12.5px; color: var(--muted);
+               font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+  .step-meta .model { color: var(--ink); font-weight: 600; }
+  .step-meta .cost { color: var(--ink); font-weight: 600; }
+  .chip { font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 0 8px; background: var(--bubble); color: var(--muted); }
+  .chip.ok { background: var(--accent-soft); color: var(--accent); }
+  .chip.err { background: var(--err-soft); color: var(--err); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.tool { background: var(--tool); color: var(--tool-ink); }
+
+  details { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--panel); }
+  details > summary { cursor: pointer; padding: 6px 10px; font-size: 13.5px; display: flex; gap: 8px; align-items: center;
+                      flex-wrap: wrap; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "▸"; color: var(--muted); }
+  details[open] > summary::before { content: "▾"; }
+  details .inner { padding: 0 10px 10px; }
+  details.tc > summary .name { font-family: ui-monospace, monospace; font-weight: 600; color: var(--tool-ink); }
+  details.tc > summary .peek { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px;
+                               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px; min-width: 0; }
+  details.think { background: var(--bg); }
+  details.think > summary { color: var(--muted); font-style: italic; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 480px; overflow-y: auto; }
+  pre.err { border-color: var(--err); color: var(--err); }
+  .err-box { background: var(--err-soft); color: var(--err); border-radius: 8px; padding: 8px 12px; font-size: 13.5px;
+             overflow-wrap: anywhere; margin: 6px 0; }
+  .sys { color: var(--muted); font-size: 12.5px; text-align: center; margin: 8px 0 16px; }
+  .sys code { font-size: 12px; }
+  img.tool-img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Sessioni Pi</h1>
+    <nav><a href="./">← Messaggi e collegamento</a></nav>
+  </div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="search">
+      <input id="q" type="search" placeholder="Filtra per chat, modello o testo…" autocomplete="off">
+      <div class="tot" id="tot"></div>
+    </div>
+    <div id="list"></div>
+  </aside>
+  <main><div class="wrap" id="detail"><div class="empty">Seleziona una sessione a sinistra.</div></div></main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+// Mai innerHTML: le sessioni contengono testo scritto da estranei e restituito dagli strumenti
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+function add(parent, ...children) { parent.append(...children.filter(Boolean)); return parent; }
+
+const dateFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'medium' });
+const timeFmt = new Intl.DateTimeFormat('it-IT', { timeStyle: 'medium' });
+const intFmt = new Intl.NumberFormat('it-IT');
+const fmtDate = (v) => v == null ? '' : dateFmt.format(new Date(v));
+const fmtTime = (v) => v == null ? '' : timeFmt.format(new Date(v));
+const fmtInt = (n) => intFmt.format(n || 0);
+function fmtCost(c) {
+  c = c || 0;
+  if (c === 0) return '$0';
+  return '$' + c.toFixed(c < 0.01 ? 6 : 4);
+}
+function fmtDur(ms) {
+  if (ms == null || !isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`;
+}
+const tsMs = (e) => typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : e.timestamp;
+const pretty = (v) => typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+
+// ---------- Elenco ----------
+let sessions = [];
+let selected = null; // "chat/file"
+let lastList = null;
+
+function chatLabel(chat) {
+  if (chat.startsWith('chat-')) return chat.slice(5);
+  return chat.replace(/^-+|-+$/g, '').split('-').filter(Boolean).pop() || chat; // sessioni lanciate a mano: nome cartella
+}
+
+function renderList() {
+  const q = $('q').value.trim().toLowerCase();
+  const shown = sessions.filter((s) => !q || [s.chat, s.file, s.first_request, ...s.models].join(' ').toLowerCase().includes(q));
+  const total = shown.reduce((acc, s) => acc + s.cost, 0);
+  $('tot').textContent = `${shown.length} sessioni · costo totale ${fmtCost(total)}`;
+  $('list').replaceChildren(...shown.map((s) => {
+    const key = `${s.chat}/${s.file}`;
+    const a = el('a', 'item' + (key === selected ? ' sel' : ''));
+    a.href = '#' + encodeURIComponent(s.chat) + '/' + encodeURIComponent(s.file);
+    const row = add(el('div', 'row'), el('span', 'chat', 'Chat ' + chatLabel(s.chat)));
+    if (s.errors || s.tool_errors) { const n = s.errors + s.tool_errors; row.append(el('span', 'chip err', `${n} ${n === 1 ? 'errore' : 'errori'}`)); }
+    row.append(el('span', 'cost', fmtCost(s.cost)));
+    a.append(row, el('div', 'snip', s.first_request || '(nessuna richiesta)'));
+    a.append(el('div', 'sub', `${fmtDate(s.updated)} · ${s.user_messages} richieste · ${s.tool_calls} strumenti · ${s.models.join(', ') || '—'}`));
+    return a;
+  }));
+  if (!shown.length) $('list').replaceChildren(el('div', 'empty', sessions.length ? 'Nessuna corrispondenza.' : 'Nessuna sessione salvata.'));
+}
+
+async function refreshList() {
+  const res = await fetch('api/sessions');
+  if (!res.ok) return;
+  const body = await res.text();
+  if (body === lastList) return;
+  lastList = body;
+  sessions = JSON.parse(body);
+  renderList();
+}
+
+// ---------- Dettaglio ----------
+let lastDetail = null;
+let detailKey = null;
+const openState = new Map(); // id dei <details> aperti/chiusi a mano: sopravvive agli aggiornamenti
+let showThinking = true;
+
+function detailsBox(id, className, summaryNodes, bodyNodes, defaultOpen) {
+  const d = el('details', className);
+  d.open = openState.has(id) ? openState.get(id) : defaultOpen;
+  d.addEventListener('toggle', () => openState.set(id, d.open));
+  const s = add(el('summary'), ...summaryNodes);
+  const inner = add(el('div', 'inner'), ...bodyNodes);
+  d.append(s, inner);
+  return d;
+}
+
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  return (content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+}
+
+function renderToolOutput(result) {
+  if (!result) return [el('div', 'sys', 'Nessun risultato registrato (strumento interrotto o in esecuzione).')];
+  const msg = result.message;
+  const nodes = [];
+  for (const c of (Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: String(msg.content ?? '') }])) {
+    if (c.type === 'text') nodes.push(el('pre', msg.isError ? 'err' : '', c.text));
+    else if (c.type === 'image' && c.data) {
+      const img = el('img', 'tool-img');
+      img.src = `data:${c.mimeType || 'image/png'};base64,${c.data}`;
+      nodes.push(img);
+    } else nodes.push(el('pre', '', pretty(c)));
+  }
+  if (msg.details && Object.keys(msg.details).length) {
+    nodes.push(el('p', 'label', 'Dettagli'), el('pre', '', pretty(msg.details)));
+  }
+  return nodes;
+}
+
+function renderToolCall(call, result) {
+  const status = !result ? el('span', 'chip warn', 'senza risposta')
+    : result.message.isError ? el('span', 'chip err', 'errore') : el('span', 'chip ok', 'ok');
+  const args = call.arguments ?? {};
+  const argsLine = typeof args === 'string' ? args : JSON.stringify(args);
+  const dur = result ? fmtDur(tsMs(result) - result.callStart) : '';
+  const outLen = result ? contentText(result.message.content).length : 0;
+  return detailsBox('tc:' + call.id, 'tc',
+    [el('span', 'chip tool', 'strumento'), el('span', 'name', call.name), status,
+     el('span', 'peek', argsLine), dur && el('span', 'chip', dur)],
+    [el('p', 'label', 'Input'), el('pre', '', pretty(args)),
+     el('p', 'label', `Output${result ? ` · ${fmtInt(outLen)} caratteri` : ''}`), ...renderToolOutput(result),
+     el('div', 'sys', `id ${call.id}`)],
+    false);
+}
+
+const STOP_LABEL = { toolUse: 'chiama strumenti', stop: 'risposta finale', length: 'troncata (limite token)',
+                     error: 'errore', aborted: 'interrotta' };
+
+function usageCost(u) { return (u && u.cost && u.cost.total) || 0; }
+
+function renderAssistant(entry, results) {
+  const m = entry.message;
+  const isErr = m.stopReason === 'error' || m.stopReason === 'aborted' || m.errorMessage;
+  const step = el('div', 'step' + (isErr ? ' error' : ''));
+  const u = m.usage || {};
+  const meta = add(el('div', 'step-meta'),
+    el('span', 'model', m.model || '?'),
+    m.provider && el('span', '', m.provider),
+    el('span', '', fmtTime(m.timestamp)),
+    el('span', '', `durata ${fmtDur(tsMs(entry) - m.timestamp)}`),
+    el('span', '', `input ${fmtInt(u.input)}`),
+    el('span', '', `output ${fmtInt(u.output)}`),
+    (u.cacheRead || u.cacheWrite) && el('span', '', `cache ${fmtInt(u.cacheRead)} lette / ${fmtInt(u.cacheWrite)} scritte`),
+    el('span', 'cost', fmtCost(usageCost(u))),
+    el('span', `chip ${isErr ? 'err' : m.stopReason === 'toolUse' ? 'tool' : 'ok'}`, STOP_LABEL[m.stopReason] || m.stopReason || '—'),
+  );
+  if (u.cost) meta.title = `input ${fmtCost(u.cost.input)} · output ${fmtCost(u.cost.output)} · cache lette ${fmtCost(u.cost.cacheRead)} · cache scritte ${fmtCost(u.cost.cacheWrite)}`;
+  step.append(meta);
+  for (const [i, c] of (m.content || []).entries()) {
+    if (c.type === 'thinking') {
+      if (!showThinking || !c.thinking) continue;
+      step.append(detailsBox(`th:${entry.id}:${i}`, 'think', [`Ragionamento · ${fmtInt(c.thinking.length)} caratteri`],
+        [el('pre', '', c.thinking)], false));
+    } else if (c.type === 'text') {
+      if (c.text && c.text.trim()) step.append(el('div', 'text a', c.text));
+    } else if (c.type === 'toolCall') {
+      step.append(renderToolCall(c, results.get(c.id)));
+    } else {
+      step.append(el('pre', '', pretty(c)));
+    }
+  }
+  if (m.errorMessage) step.append(el('div', 'err-box', m.errorMessage));
+  if (!(m.content || []).length && !m.errorMessage) step.append(el('div', 'sys', 'Risposta vuota'));
+  return step;
+}
+
+function buildTurns(entries) {
+  // Risultati degli strumenti indicizzati per id della chiamata; callStart = inizio dell'esecuzione
+  const results = new Map();
+  let lastAssistantEnd = null;
+  for (const e of entries) {
+    if (e.type !== 'message') continue;
+    if (e.message.role === 'assistant') lastAssistantEnd = tsMs(e);
+    if (e.message.role === 'toolResult') results.set(e.message.toolCallId, { ...e, callStart: lastAssistantEnd });
+  }
+  const pre = [];  // eventi prima della prima richiesta
+  const turns = [];
+  let cur = null;
+  for (const e of entries) {
+    if (e.type === 'message' && e.message.role === 'user') {
+      cur = { user: e, items: [], cost: 0, input: 0, output: 0, tools: 0, end: tsMs(e) };
+      turns.push(cur);
+      continue;
+    }
+    if (e.type === 'message' && e.message.role === 'toolResult') continue; // mostrato con la sua chiamata
+    (cur ? cur.items : pre).push(e);
+    if (cur && e.type === 'message' && e.message.role === 'assistant') {
+      const u = e.message.usage || {};
+      cur.cost += usageCost(u); cur.input += u.input || 0; cur.output += u.output || 0;
+      cur.tools += (e.message.content || []).filter((c) => c.type === 'toolCall').length;
+      cur.end = tsMs(e);
+    }
+  }
+  return { results, pre, turns };
+}
+
+function renderEvent(e, results) {
+  if (e.type === 'message' && e.message.role === 'assistant') return renderAssistant(e, results);
+  if (e.type === 'model_change') return add(el('div', 'sys'), `${fmtTime(e.timestamp)} · modello → `, el('code', '', `${e.provider}/${e.modelId}`));
+  if (e.type === 'thinking_level_change') return el('div', 'sys', `${fmtTime(e.timestamp)} · livello di ragionamento → ${e.thinkingLevel}`);
+  if (e.type === 'session') return el('div', 'sys', `${fmtDate(e.timestamp)} · sessione avviata in ${e.cwd || '?'}`);
+  if (e.type === 'invalid') return add(el('div', 'block'), el('p', 'label', 'Riga non leggibile'), el('pre', 'err', e.raw));
+  return add(el('div', 'block'), el('p', 'label', e.type || 'evento'), el('pre', '', pretty(e)));
+}
+
+function stat(k, v, d) { return add(el('div', 'stat'), el('div', 'k', k), el('div', 'v', v), d && el('div', 'd', d)); }
+
+function costTable(entries) {
+  const byModel = new Map();
+  for (const e of entries) {
+    if (e.type !== 'message' || e.message.role !== 'assistant') continue;
+    const m = e.message, u = m.usage || {}, c = u.cost || {};
+    const key = m.model || '?';
+    const r = byModel.get(key) || { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cIn: 0, cOut: 0, cCache: 0, total: 0 };
+    r.calls++; r.input += u.input || 0; r.output += u.output || 0; r.cacheRead += u.cacheRead || 0; r.cacheWrite += u.cacheWrite || 0;
+    r.cIn += c.input || 0; r.cOut += c.output || 0; r.cCache += (c.cacheRead || 0) + (c.cacheWrite || 0); r.total += c.total || 0;
+    byModel.set(key, r);
+  }
+  if (!byModel.size) return null;
+  const t = el('table', 'costs');
+  t.append(add(el('tr'), ...['Modello', 'Chiamate', 'Token input', 'Token output', 'Cache (lette/scritte)', 'Costo input', 'Costo output', 'Costo cache', 'Totale'].map((h) => el('th', '', h))));
+  const tot = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cIn: 0, cOut: 0, cCache: 0, total: 0 };
+  const row = (name, r) => add(el('tr'), el('td', '', name), el('td', '', fmtInt(r.calls)), el('td', '', fmtInt(r.input)),
+    el('td', '', fmtInt(r.output)), el('td', '', `${fmtInt(r.cacheRead)} / ${fmtInt(r.cacheWrite)}`),
+    el('td', '', fmtCost(r.cIn)), el('td', '', fmtCost(r.cOut)), el('td', '', fmtCost(r.cCache)), el('td', '', fmtCost(r.total)));
+  for (const [name, r] of byModel) {
+    t.append(row(name, r));
+    for (const k in tot) tot[k] += r[k];
+  }
+  t.append(row('Totale', tot));
+  return t;
+}
+
+function renderDetail(chat, file, data) {
+  const { summary: s, entries } = data;
+  const root = $('detail');
+  const { results, pre, turns } = buildTurns(entries);
+
+  const thinkToggle = el('label');
+  const cb = el('input'); cb.type = 'checkbox'; cb.checked = showThinking;
+  cb.addEventListener('change', () => { showThinking = cb.checked; renderDetail(chat, file, data); });
+  thinkToggle.append(cb, ' ragionamento');
+  const expand = el('button', '', 'Apri strumenti');
+  expand.addEventListener('click', () => {
+    const boxes = root.querySelectorAll('details.tc');
+    const open = [...boxes].some((d) => !d.open);
+    boxes.forEach((d) => { d.open = open; });
+    expand.textContent = open ? 'Chiudi strumenti' : 'Apri strumenti';
+  });
+
+  const title = add(el('div', 'title'), el('h2', '', 'Chat ' + chatLabel(chat)), el('span', 'file', `${chat}/${file}`),
+    add(el('div', 'tools'), thinkToggle, expand));
+
+  const dur = s.started && s.updated ? Date.parse(s.updated) - Date.parse(s.started) : null;
+  const stats = add(el('div', 'stats'),
+    stat('Costo totale', fmtCost(s.cost), `${s.assistant_messages} chiamate al modello`),
+    stat('Token', fmtInt(s.tokens.input + s.tokens.output), `in ${fmtInt(s.tokens.input)} · out ${fmtInt(s.tokens.output)}` +
+      (s.tokens.cacheRead || s.tokens.cacheWrite ? ` · cache ${fmtInt(s.tokens.cacheRead)}/${fmtInt(s.tokens.cacheWrite)}` : '')),
+    stat('Richieste', fmtInt(s.user_messages), s.user_messages ? `media ${fmtCost(s.cost / s.user_messages)} a richiesta` : ''),
+    stat('Strumenti', fmtInt(s.tool_calls), s.tool_errors ? `${s.tool_errors} con errore` : 'nessun errore'),
+    stat('Errori del modello', fmtInt(s.errors)),
+    stat('Periodo', fmtDate(s.started), `fino a ${fmtDate(s.updated)}${dur != null ? ` · ${fmtDur(dur)}` : ''}`),
+  );
+
+  const nodes = [title, stats, costTable(entries), ...pre.map((e) => renderEvent(e, results))];
+  turns.forEach((t, i) => {
+    const turn = el('section', 'turn');
+    turn.append(add(el('div', 'turn-head'), el('b', '', `Richiesta ${i + 1}`), el('span', '', fmtDate(t.user.timestamp)),
+      el('span', 'right', `${fmtCost(t.cost)} · token ${fmtInt(t.input)}/${fmtInt(t.output)} · ${t.tools} strumenti · ${fmtDur(t.end - tsMs(t.user))}`)));
+    const body = el('div', 'turn-body');
+    body.append(add(el('div', 'block'), el('p', 'label', 'Richiesta'), el('div', 'text q', contentText(t.user.message.content))));
+    if (t.items.length) body.append(el('p', 'label', 'Elaborazione e risposta'));
+    else body.append(el('div', 'sys', 'Nessuna risposta registrata per questa richiesta.'));
+    for (const e of t.items) body.append(renderEvent(e, results));
+    turn.append(body);
+    nodes.push(turn);
+  });
+  if (!turns.length) nodes.push(el('div', 'empty', 'Nessuna richiesta in questa sessione.'));
+  root.replaceChildren(...nodes.filter(Boolean));
+}
+
+async function refreshDetail(force) {
+  if (!selected) return;
+  const [chat, file] = selected.split('/');
+  const res = await fetch(`api/sessions/${encodeURIComponent(chat)}/${encodeURIComponent(file)}`);
+  if (!res.ok) { $('detail').replaceChildren(el('div', 'empty', 'Sessione non trovata.')); lastDetail = null; return; }
+  const body = await res.text();
+  if (!force && body === lastDetail && detailKey === selected) return; // conserva scorrimento e selezione
+  const stick = detailKey === selected && window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
+  lastDetail = body; detailKey = selected;
+  renderDetail(chat, file, JSON.parse(body));
+  if (stick) window.scrollTo(0, document.body.scrollHeight); // in fondo: segui le nuove risposte
+}
+
+function fromHash() {
+  const h = location.hash.slice(1);
+  const i = h.indexOf('/');
+  selected = i > 0 ? `${decodeURIComponent(h.slice(0, i))}/${decodeURIComponent(h.slice(i + 1))}` : null;
+  openState.clear();
+  renderList();
+  if (selected) { window.scrollTo(0, 0); refreshDetail(true); }
+  else $('detail').replaceChildren(el('div', 'empty', 'Seleziona una sessione a sinistra.'));
+}
+
+$('q').addEventListener('input', renderList);
+window.addEventListener('hashchange', fromHash);
+
+async function loop() {
+  try { await refreshList(); await refreshDetail(false); } catch { /* bot non raggiungibile: si riprova */ }
+  setTimeout(loop, 4000);
+}
+refreshList().then(fromHash).finally(() => setTimeout(loop, 4000));
+</script>
+</body>
+</html>
