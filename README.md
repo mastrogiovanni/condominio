@@ -129,13 +129,28 @@ L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata
 docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.json
 ```
 
-### Risposta definitiva per email
+### Dati personali per email, informazioni generali in chat
 
-Con un condomino identificato, quando il bot ha trovato la risposta definitiva **non la scrive in
-chat**: ne fa una bozza di email (servizio `email`, vedi sotto) per l'indirizzo registrato
-nell'anagrafica del portale, risponde in chat che a breve arriverà un'email (indirizzo mascherato,
-es. `m•••@gmail.com`) e **chiude la conversazione**: il messaggio successivo riparte da una
-conversazione nuova, con l'identità già nota.
+Con un condomino identificato, una risposta che contiene **suoi dati personali** (rate da pagare o
+pagate, versamenti, saldo, detrazioni, documenti personali) **non va in chat**: diventa una bozza di
+email (servizio `email`, vedi sotto) per l'indirizzo registrato nell'anagrafica del portale; in chat
+arriva solo l'avviso che a breve riceverà un'email (indirizzo mascherato, es. `m•••@gmail.com`) e
+la conversazione si **chiude**. Le **informazioni generali** (regolamento, avvisi, verbali,
+contatti, scadenze uguali per tutti, IBAN del condominio, bilanci, fornitori) restano in chat,
+anche per chi è identificato.
+
+La regola è nella guida `harness/skills/dati-personali` ed è anche imposta dal codice:
+
+- gli strumenti che restituiscono dati personali (`portale_rate_da_pagare`, `portale_versamenti`,
+  `portale_ultima_detrazione_fiscale`, documenti di tipo "Personale") lo segnalano al modello e al
+  core;
+- `invia_risposta_email` rifiuta l'invio se nella conversazione non sono stati consultati dati
+  personali (le informazioni generali non vanno per email);
+- se il modello ha consultato dati personali ma risponde in chat, il core gli ricorda la regola una
+  volta; se la risposta in chat contiene ancora importi, viene trattenuta e il condomino riceve un
+  avviso di riservatezza;
+- senza un'email in anagrafica i dati personali non vengono dati: il condomino viene invitato a
+  comunicarne una all'amministratore.
 
 - L'indirizzo lo legge l'harness dal portale (strumento MCP `email_condomino`), non il modello, che
   non lo vede mai: chi si spaccia per un altro condomino non riceve i suoi dati in chat, e la mail
@@ -144,8 +159,7 @@ conversazione nuova, con l'identità già nota.
 - L'email ha una versione HTML impaginata (intestazione, paragrafi, elenchi di importi e scadenze)
   e una in testo semplice: le webmail aprono le bozze in un editor HTML, dove il solo testo
   perderebbe gli a capo (`email_layout.py`).
-- Domande di chiarimento, rifiuti e risposte a chi non è identificato restano in chat; se in
-  anagrafica non c'è un'email, la risposta arriva in chat.
+- Domande di chiarimento, richiesta di identificazione e rifiuti restano in chat.
 - `EMAIL_ANSWERS_ENABLED=false` torna alle risposte in chat. Avviso e firma si cambiano con
   `EMAIL_CLOSING_MESSAGE` (`{email}` = indirizzo mascherato) ed `EMAIL_FOOTER`. Serve il servizio
   `email` acceso, altrimenti le bozze restano in coda.

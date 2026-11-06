@@ -8,6 +8,10 @@ description: Come rispondere a domande su spese condominiali generali - calendar
 I documenti sono nella categoria `spese` (piano rate, bilanci). Contengono **solo dati generali**
 del condominio, non la situazione dei singoli condomini.
 
+Se il condomino chiede la **sua** situazione (quanto deve pagare lui, cosa risulta pagato) e hai
+gli strumenti del portale, è un dato personale: segui la guida `dati-personali` (risposta per email).
+Questa guida vale per le informazioni generali, che si danno in chat.
+
 ## Procedura
 
 1. Scadenze → `elenca_documenti` con `categoria: "spese"`, leggi il piano rate dell'anno in corso.

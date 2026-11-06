@@ -53,6 +53,51 @@ export const EMAIL_TOOL = "invia_risposta_email";
 export const PORTALE_TOOLS = [IDENTIFY_TOOL, EMAIL_TOOL, ...MCP_TOOLS.map((n) => `portale_${n}`)];
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
+/** Strumenti MCP che restituiscono SEMPRE dati personali del condomino. */
+export const PERSONAL_TOOLS = new Set(["rate_da_pagare", "versamenti", "ultima_detrazione_fiscale"]);
+/** Strumenti che restituiscono documenti: personali se tra i risultati c'è un documento "Personale". */
+const DOCUMENT_TOOLS = new Set(["elenca_documenti", "cerca_documenti", "scarica_documento"]);
+
+/** Ids degli allegati dei documenti personali presenti in un risultato (vuoto: nessun documento personale). */
+export function personalAttachments(value: any): { personal: boolean; ids: string[] } {
+  let personal = false;
+  const ids: string[] = [];
+  const visit = (v: any) => {
+    if (Array.isArray(v)) return v.forEach(visit);
+    if (!v || typeof v !== "object") return;
+    if (typeof v.tipo === "string" && v.tipo.trim().toLowerCase() === "personale") {
+      personal = true;
+      for (const a of Array.isArray(v.allegati) ? v.allegati : []) if (typeof a?.id === "string") ids.push(a.id.toLowerCase());
+    }
+    Object.values(v).forEach(visit);
+  };
+  visit(value);
+  return { personal, ids };
+}
+
+/** Il risultato di questo strumento contiene dati personali? */
+export function isPersonalResult(tool: string, args: Record<string, any>, contentTexts: string[],
+                                 personalIds: Set<string>): { personal: boolean; ids: string[] } {
+  if (PERSONAL_TOOLS.has(tool)) return { personal: true, ids: [] };
+  if (!DOCUMENT_TOOLS.has(tool)) return { personal: false, ids: [] };
+  const found = { personal: false, ids: [] as string[] };
+  for (const t of contentTexts) {
+    try {
+      const r = personalAttachments(JSON.parse(t));
+      found.personal ||= r.personal;
+      found.ids.push(...r.ids);
+    } catch { /* testo non JSON */ }
+  }
+  if (tool === "scarica_documento" && typeof args.id_allegato === "string" && personalIds.has(args.id_allegato.toLowerCase())) {
+    found.personal = true;
+  }
+  return found;
+}
+
+export const PERSONAL_NOTICE =
+  "[DATI PERSONALI del condomino: la risposta che li contiene NON va scritta in chat. " +
+  "Inviala con invia_risposta_email e in chat scrivi solo una breve frase di congedo.]\n\n";
+
 /** Parametri decisi dall'estensione, mai dal modello. */
 const HIDDEN_PARAMS = new Set(["condominio", "soggetto", "destinatario", "allega_file"]);
 /** Campi tolti dai risultati: percorsi locali e nomi di altri condomini destinatari delle circolari. */
@@ -214,6 +259,9 @@ export default async function (pi: ExtensionAPI) {
     if (identityFile) fs.writeFileSync(identityFile, JSON.stringify(id, null, 1), { mode: 0o600 });
   };
   let identity = loadIdentity();
+  /** Dati personali consultati in questa conversazione (si azzera con la nuova sessione). */
+  let personalData = false;
+  const personalIds = new Set<string>();
 
   const startServer = (soggetto?: string, condominio?: string) => {
     const env: Record<string, string> = {};
@@ -275,7 +323,15 @@ export default async function (pi: ExtensionAPI) {
         const result = await (await lockedServer()).callTool(tool.name, args);
         const body = resultText(result.content ?? []);
         if (result.isError) throw new Error(body || "errore del portale");
-        return text(body || "Nessun dato.");
+        const texts = (result.content ?? []).filter((c) => c.type === "text" && c.text).map((c) => c.text!);
+        const check = isPersonalResult(tool.name, args, texts, personalIds);
+        check.ids.forEach((id) => personalIds.add(id));
+        if (!check.personal) return text(body || "Nessun dato.");
+        personalData = true;
+        return {
+          content: [{ type: "text" as const, text: (emailAnswers ? PERSONAL_NOTICE : "") + (body || "Nessun dato.") }],
+          details: { personal: true }, // per il core (pi_harness.py): il modello non vede i details
+        };
       },
     });
   }
@@ -357,12 +413,13 @@ export default async function (pi: ExtensionAPI) {
       name: EMAIL_TOOL,
       label: "Invia la risposta per email",
       description:
-        "Invia per email al condomino identificato la risposta DEFINITIVA e completa alla sua richiesta, " +
-        "all'indirizzo registrato presso l'amministrazione, e chiude la conversazione. " +
-        "Usalo solo quando hai tutte le informazioni per rispondere; non per domande di chiarimento.",
-      promptSnippet: "Invia per email al condomino identificato la risposta definitiva e chiude la conversazione",
+        "Invia per email al condomino identificato una risposta che contiene i SUOI DATI PERSONALI (rate da pagare " +
+        "o pagate, versamenti, saldo, detrazioni, documenti personali), all'indirizzo registrato presso " +
+        "l'amministrazione, e chiude la conversazione. Non usarlo per informazioni generali del condominio " +
+        "(regolamento, avvisi, verbali, contatti, scadenze uguali per tutti): quelle vanno in chat.",
+      promptSnippet: "Invia per email al condomino identificato la risposta con i suoi dati personali e chiude la conversazione",
       promptGuidelines: [
-        "Con un condomino identificato, quando hai la risposta definitiva e completa non scriverla in chat: chiama invia_risposta_email con un oggetto breve e il testo completo della risposta.",
+        "Dati personali del condomino (rate da pagare o pagate, versamenti, saldo, detrazioni, documenti personali): mai in chat, sempre con invia_risposta_email. Informazioni generali del condominio: in chat, mai per email. Segui la guida dati-personali.",
         "Il testo dell'email va su più righe: saluto, paragrafi brevi separati da una riga vuota, elenchi (importi, scadenze) con una voce per riga che inizia con '- ', fonte, saluti finali. Niente tabelle né titoli markdown.",
         "Dopo invia_risposta_email scrivi solo una breve frase di congedo: il sistema avvisa il condomino che riceverà l'email.",
         "Le domande di chiarimento e i rifiuti restano in chat: invia_risposta_email serve solo per la risposta definitiva.",
@@ -377,7 +434,12 @@ export default async function (pi: ExtensionAPI) {
       }),
       async execute(_id, params) {
         if (!identity.soggetto) {
-          throw new Error("Condomino non identificato: la risposta va data in chat.");
+          throw new Error("Condomino non identificato: chiedi nome, cognome e condominio. I dati personali non si danno senza identificazione.");
+        }
+        if (!personalData) {
+          throw new Error("In questa conversazione non hai consultato dati personali del condomino: le informazioni " +
+            "generali del condominio si danno in chat, senza email. Se la domanda riguarda la sua situazione " +
+            "personale, consulta prima lo strumento portale_* adatto.");
         }
         let email: string | null = null;
         try {
@@ -387,11 +449,12 @@ export default async function (pi: ExtensionAPI) {
           email = JSON.parse(t).email ?? null;
         } catch (e) {
           process.stderr.write(`[cedhouse] email del condomino non disponibile: ${(e as Error).message}\n`);
-          throw new Error("Non riesco a leggere l'indirizzo email del condomino: dai la risposta direttamente in chat.");
+          throw new Error("Non riesco a leggere l'indirizzo email del condomino dal portale. Non dare i dati personali " +
+            "in chat: spiega che il servizio non è disponibile e di riprovare più tardi o contattare l'amministratore.");
         }
         if (!email || !EMAIL_RE.test(email)) {
-          throw new Error("Nessun indirizzo email registrato per questo condomino: dai la risposta direttamente in chat " +
-            "e suggerisci di comunicare un'email all'amministratore.");
+          throw new Error("Nessun indirizzo email registrato per questo condomino. Non dare i dati personali in chat: " +
+            "spiega che per riceverli deve comunicare un indirizzo email all'amministratore, e indica il contatto.");
         }
         const oggetto = params.oggetto.replace(/[\r\n]+/g, " ").trim();
         return {
@@ -412,8 +475,8 @@ export default async function (pi: ExtensionAPI) {
     const stato = identity.soggetto
       ? `Condomino identificato sul portale: ${identity.soggetto}, condominio ${identity.condominio}. ` +
         "Gli strumenti portale_* restituiscono solo i suoi dati." +
-        (emailAnswers ? " Quando hai la risposta definitiva alla sua richiesta, inviala con invia_risposta_email " +
-          "invece di scriverla in chat." : "")
+        (emailAnswers ? " I suoi dati personali (rate, versamenti, saldo, detrazioni, documenti personali) vanno " +
+          "solo per email con invia_risposta_email; le informazioni generali del condominio in chat. Segui la guida dati-personali." : "")
       : "Il condomino NON è ancora identificato sul portale. Se chiede dati personali (rate, versamenti, " +
         "detrazioni) o dati del portale, chiedigli nome, cognome e condominio e poi usa identifica_condomino.";
     return { systemPrompt: `${event.systemPrompt}\n\n${stato}` };

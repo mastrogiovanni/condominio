@@ -80,6 +80,14 @@ class PiResult:
     # Risposta definitiva da inviare per email: {"to", "subject", "body", "soggetto"}
     # (dai details di invia_risposta_email, che l'estensione compila con l'indirizzo dal portale)
     email: dict | None = None
+    # Pi ha consultato dati personali del condomino (details.personal dagli strumenti portale_*)
+    personal: bool = False
+
+
+def _is_personal(event: dict) -> bool:
+    if event.get("isError"):
+        return False
+    return ((event.get("result") or {}).get("details") or {}).get("personal") is True
 
 
 def _email_request(event: dict) -> dict | None:
@@ -247,6 +255,7 @@ class PiSession:
         """Legge gli eventi JSONL di Pi fino ad agent_end e restituisce l'esito."""
         tools: list[str] = []
         email: dict | None = None
+        personal = False
         while True:
             raw = await self.process.stdout.readline()
             if not raw:
@@ -281,6 +290,7 @@ class PiSession:
                 log.log(level, "PI TOOL RESULT: %s (error=%s) %s", event.get("toolName"),
                         event.get("isError"), result[:500] + ("…" if len(result) > 500 else ""))
                 email = _email_request(event) or email
+                personal = personal or _is_personal(event)
 
             elif etype == "extension_ui_request":
                 # Nessuna UI interattiva: annulla i dialoghi che altrimenti bloccherebbero Pi
@@ -295,12 +305,12 @@ class PiSession:
             elif etype == "agent_end":
                 assistant = [m for m in event.get("messages", []) if m.get("role") == "assistant"]
                 if not assistant:
-                    return PiResult(error="nessuna risposta dal modello", tools=tools, email=email)
+                    return PiResult(error="nessuna risposta dal modello", tools=tools, email=email, personal=personal)
                 last = assistant[-1]
                 if last.get("stopReason") in ("error", "aborted"):
                     error = last.get("errorMessage") or last.get("stopReason")
                     log.error("PI ERROR: %s", error)
-                    return PiResult(error=error, model=last.get("model"), tools=tools, email=email)
+                    return PiResult(error=error, model=last.get("model"), tools=tools, email=email, personal=personal)
                 response = _text_of(last).strip()
                 usage = last.get("usage", {})
                 log.info("PI RESPONSE: %r (model=%s, tokens in/out=%s/%s, cost=%s)",
@@ -309,7 +319,7 @@ class PiSession:
                 return PiResult(
                     text=response, model=last.get("model"), tools=tools,
                     tokens_in=usage.get("input"), tokens_out=usage.get("output"),
-                    cost=usage.get("cost", {}).get("total"), email=email,
+                    cost=usage.get("cost", {}).get("total"), email=email, personal=personal,
                 )
 
 

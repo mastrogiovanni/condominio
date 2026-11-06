@@ -99,9 +99,10 @@ class FakeSession:
     async def send_message(self, prompt):
         self.prompts.append(prompt)
         await asyncio.sleep(self.delay)
-        if isinstance(self.result, Exception):
-            raise self.result
-        return self.result
+        result = self.result.pop(0) if isinstance(self.result, list) else self.result
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 def queued(inbound: Inbound, attempt: int = 1):
@@ -323,6 +324,76 @@ class TestEmailAnswer(unittest.IsolatedAsyncioTestCase):
                          ([], "Risposta in chat", 0))
 
 
+class TestPersonalDataByEmail(unittest.IsolatedAsyncioTestCase):
+    """Dati personali solo per email; informazioni generali in chat."""
+
+    EMAIL = TestEmailAnswer.EMAIL
+
+    def setUp(self):
+        patcher = mock.patch.object(core.pi_harness, "EMAIL_ANSWERS_ENABLED", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = FakeStore()
+        self.bus = FakeBus()
+        self.session = FakeSession(None)
+        pool = mock.Mock(get=lambda chat_id: self.session)
+        self.core = core.Core(self.store, self.bus, pool, mock.Mock(check=lambda _: None),
+                              mock.Mock(apply=lambda text: text))
+
+    async def test_personal_in_chat_gets_reminder_then_email(self):
+        self.session.result = [
+            PiResult(text="Deve pagare 739,00 € entro il 15/04.", personal=True, tools=["portale_rate_da_pagare"],
+                     tokens_in=10, cost=0.1),
+            PiResult(text="Arrivederci", email=dict(self.EMAIL), tools=["invia_risposta_email: Rate"],
+                     tokens_in=5, cost=0.1),
+        ]
+        await self.core.handle(queued(inbound()))
+        self.assertEqual(self.session.prompts[1], core.PERSONAL_REMINDER)
+        self.assertEqual(len(self.bus.drafts), 1)
+        [out] = self.bus.outbound
+        self.assertNotIn("739", out.text)
+        row = self.store.rows[inbound().id]
+        self.assertEqual(row["tools"][:2], ["portale_rate_da_pagare", "invia_risposta_email: Rate"])
+        self.assertEqual((row["tokens_in"], round(row["cost"], 2)), (15, 0.2))
+
+    async def test_personal_amounts_withheld_if_model_insists(self):
+        self.session.result = [PiResult(text="Deve pagare 739,00 €.", personal=True),
+                               PiResult(text="Le confermo: 739 euro da pagare.")]
+        await self.core.handle(queued(inbound()))
+        [out] = self.bus.outbound
+        self.assertEqual(out.text, core.MSG_PERSONAL_WITHHELD)
+        self.assertEqual(self.bus.drafts, [])
+
+    async def test_personal_reminder_failure_withholds(self):
+        self.session.result = [PiResult(text="Deve pagare 739,00 €.", personal=True), RuntimeError("guasto")]
+        await self.core.handle(queued(inbound()))
+        self.assertEqual(self.bus.outbound[0].text, core.MSG_PERSONAL_WITHHELD)
+
+    async def test_clarification_after_personal_data_stays_in_chat(self):
+        q = "Si riferisce alle rate ordinarie o a quelle straordinarie?"
+        self.session.result = [PiResult(text=q, personal=True), PiResult(text=q)]
+        await self.core.handle(queued(inbound()))
+        self.assertEqual(self.bus.outbound[0].text, q)
+
+    async def test_general_information_in_chat_without_reminder(self):
+        self.session.result = PiResult(text="Gli animali sono ammessi (regolamento, art. 12). La quota è 50 €.")
+        await self.core.handle(queued(inbound()))
+        self.assertEqual(len(self.session.prompts), 1)
+        self.assertIn("animali", self.bus.outbound[0].text)
+
+    async def test_disabled_email_answers_leave_chat_unchanged(self):
+        with mock.patch.object(core.pi_harness, "EMAIL_ANSWERS_ENABLED", False):
+            self.session.result = PiResult(text="Deve pagare 739,00 €.", personal=True)
+            await self.core.handle(queued(inbound()))
+        self.assertEqual((len(self.session.prompts), self.bus.outbound[0].text), (1, "Deve pagare 739,00 €."))
+
+    def test_money_regex(self):
+        for t in ("739,00 €", "€ 1.478,00", "120 euro", "EUR 50"):
+            self.assertRegex(t, core.MONEY_RE)
+        for t in ("Si riferisce alle rate 2026?", "scade il 15/04/2026", "articolo 12"):
+            self.assertNotRegex(t, core.MONEY_RE)
+
+
 class TestEmailRequest(unittest.TestCase):
     def event(self, **kw):
         ev = {"type": "tool_execution_end", "toolName": "invia_risposta_email", "isError": False,
@@ -333,6 +404,12 @@ class TestEmailRequest(unittest.TestCase):
     def test_valid(self):
         from pi_harness import _email_request
         self.assertEqual(_email_request(self.event())["to"], "a@b.it")
+
+    def test_personal_flag(self):
+        from pi_harness import _is_personal
+        self.assertTrue(_is_personal({"result": {"details": {"personal": True}}}))
+        self.assertFalse(_is_personal({"isError": True, "result": {"details": {"personal": True}}}))
+        self.assertFalse(_is_personal({"result": {"details": {}}}))
 
     def test_ignored(self):
         from pi_harness import _email_request

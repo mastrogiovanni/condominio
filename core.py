@@ -17,6 +17,11 @@ invia_risposta_email, il testo della risposta diventa una bozza di email (condom
 vedi bot_email.py) per l'indirizzo registrato in anagrafica; in chat il condomino riceve solo
 EMAIL_CLOSING_MESSAGE e la conversazione viene chiusa (la chat riparte da una sessione Pi nuova).
 La bozza ha un id stabile ("answer:" + id del messaggio): una riconsegna non la duplica.
+
+Solo i dati personali vanno per email (l'harness segnala con details.personal gli strumenti che li
+restituiscono). Se Pi li ha consultati ma risponde in chat, gli si ricorda una volta la regola
+(PERSONAL_REMINDER); se la risposta in chat contiene ancora importi, non viene inviata
+(MSG_PERSONAL_WITHHELD). Le informazioni generali restano in chat.
 """
 import asyncio
 import json
@@ -71,6 +76,23 @@ EMAIL_FOOTER = os.getenv(
     "Risposta preparata dall'Assistente del Condominio alla richiesta inviata in chat.\n"
     "Per altre domande può scriverci di nuovo in chat o contattare l'amministratore.",
 ).replace("\\n", "\n")
+
+
+# Promemoria a Pi quando ha consultato dati personali ma sta rispondendo in chat
+PERSONAL_REMINDER = (
+    "[Promemoria automatico del sistema, non scritto dal condomino] Hai consultato dati personali del "
+    "condomino. Se la tua risposta contiene anche un solo dato personale (importi, rate, versamenti, saldo, "
+    "detrazioni, documenti personali), NON scriverla in chat: inviala ora con invia_risposta_email e in chat "
+    "scrivi solo una breve frase di congedo. Se invece era una domanda di chiarimento senza dati personali, "
+    "ripeti la stessa domanda."
+)
+MSG_PERSONAL_WITHHELD = (
+    "Per tutelare la sua riservatezza, i dati personali non vengono mostrati in chat: le arrivano solo "
+    "per email all'indirizzo registrato presso l'amministrazione. Mi riscriva la domanda, oppure contatti "
+    "l'amministratore."
+)
+# Importi in euro: in una risposta in chat dopo dati personali indicano un dato personale
+MONEY_RE = re.compile(r"(?:€|\beur(?:o)?\b)\s*\d|\d(?:[\d.]*)(?:,\d{1,2})?\s*(?:€|\beur(?:o)?\b)", re.I)
 
 
 def mask_email(address: str) -> str:
@@ -187,6 +209,7 @@ class Core:
         except Exception as e:
             log.exception("Errore durante la comunicazione con Pi")
             result = PiResult(error=str(e))
+        result = await self._enforce_personal_by_email(m, result)
 
         # 5. Risposta definitiva per email: in chat solo l'avviso, poi la conversazione si chiude
         if result.email:
@@ -210,6 +233,29 @@ class Core:
                            cost=result.cost)
         log.info("REPLY READY: %s chat_id=%s: %r", m.id, m.chat_id, reply)
         return reply
+
+    async def _enforce_personal_by_email(self, m: Inbound, result: PiResult) -> PiResult:
+        """Dati personali consultati ma risposta in chat: un promemoria a Pi, poi se serve si trattiene."""
+        if not (pi_harness.EMAIL_ANSWERS_ENABLED and result.personal and not result.email and result.text):
+            return result
+        log.warning("DATI PERSONALI in chat: promemoria a Pi (chat_id=%s, msg %s)", m.chat_id, m.id)
+        try:
+            retry = await self.pool.get(m.chat_id).send_message(PERSONAL_REMINDER)
+        except Exception as e:  # noqa: BLE001
+            log.exception("Promemoria dati personali non riuscito")
+            retry = PiResult(error=str(e))
+        merged = PiResult(
+            text=retry.text, error=retry.error, model=retry.model or result.model,
+            tools=result.tools + retry.tools, email=retry.email, personal=True,
+            tokens_in=_sum(result.tokens_in, retry.tokens_in), tokens_out=_sum(result.tokens_out, retry.tokens_out),
+            cost=_sum(result.cost, retry.cost),
+        )
+        if merged.email:
+            return merged
+        if merged.text is None or MONEY_RE.search(merged.text):
+            log.warning("DATI PERSONALI trattenuti: la risposta in chat conteneva importi (msg %s)", m.id)
+            merged.text, merged.error = MSG_PERSONAL_WITHHELD, merged.error or "dati personali trattenuti"
+        return merged
 
     async def _schedule_email(self, m: Inbound, email: dict) -> str:
         """Mette in coda la bozza con la risposta; ritorna il messaggio di chiusura per la chat.
@@ -240,6 +286,10 @@ class Core:
                     raise
                 log.warning("Risposta di %s non salvata (%s): riprovo", msg_id, e)
                 await asyncio.sleep(min(2 * attempt, 15))
+
+
+def _sum(a, b):
+    return None if a is None and b is None else (a or 0) + (b or 0)
 
 
 def decode(data: bytes) -> Inbound:

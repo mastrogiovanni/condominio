@@ -77,4 +77,22 @@ await test("strumento email in allowlist, indirizzo mascherato", async () => {
   assert.equal(ced.maskEmail("mario.rossi@gmail.com"), "m•••@gmail.com");
 });
 
+await test("dati personali: rate, versamenti e detrazioni sempre personali", async () => {
+  for (const t of ["rate_da_pagare", "versamenti", "ultima_detrazione_fiscale"])
+    assert.equal(ced.isPersonalResult(t, {}, [], new Set()).personal, true);
+  for (const t of ["regolamento_condominio", "fornitori_condominio", "spese_gestione", "elenco_fatture", "elenca_gestioni"])
+    assert.equal(ced.isPersonalResult(t, {}, ['{"x": 1}'], new Set()).personal, false);
+});
+await test("dati personali: documenti personali e loro allegati", async () => {
+  const docs = JSON.stringify({ documenti: [
+    { titolo: "Circolare", tipo: "Condominio", allegati: [{ id: "AAA" }] },
+    { titolo: "Sollecito", tipo: "Personale", allegati: [{ id: "BBB" }] }] });
+  const r = ced.isPersonalResult("cerca_documenti", {}, [docs], new Set());
+  assert.deepEqual([r.personal, r.ids], [true, ["bbb"]]);
+  const general = JSON.stringify({ documenti: [{ tipo: "Condominio", allegati: [{ id: "AAA" }] }] });
+  assert.equal(ced.isPersonalResult("elenca_documenti", {}, [general], new Set()).personal, false);
+  assert.equal(ced.isPersonalResult("scarica_documento", { id_allegato: "BBB" }, ['{"testo": "..."}'], new Set(["bbb"])).personal, true);
+  assert.equal(ced.isPersonalResult("scarica_documento", { id_allegato: "AAA" }, ['{"testo": "..."}'], new Set(["bbb"])).personal, false);
+});
+
 console.log(`\n${n} test superati`);
