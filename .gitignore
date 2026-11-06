@@ -6,3 +6,4 @@ __pycache__/
 *.log
 whatsapp-bridge/node_modules/
 whatsapp-bridge/auth/
+email.toml

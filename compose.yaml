@@ -1,4 +1,5 @@
 # Servizi: nats (coda), db, core (Pi), un container per bot (telegram, whatsapp, web), traefik.
+# Facoltativo, con il profilo "email": email (bozze su IMAP; serve il file email.toml).
 #
 # Traefik pubblica su https://${PUBLIC_HOST} (default mastrogiovanni.ddns.net), certificato Let's Encrypt:
 #   /        chat web dei condomini (PWA)
@@ -159,6 +160,30 @@ services:
       - "traefik.http.routers.condominio-chat.service=condominio-chat"
       - "traefik.http.services.condominio-chat.loadbalancer.server.port=8081"
 
+  # Bozze di e-mail: preleva le richieste da condominio.email.draft e le salva nella cartella Bozze
+  # della casella IMAP (Aruba). Non invia nulla. Credenziali in email.toml (vedi email.example.toml),
+  # montato come secret: solo questo container lo vede. Si avvia con il profilo "email"
+  # (COMPOSE_PROFILES=email in .env, oppure docker compose --profile email up -d).
+  email:
+    build:
+      context: .
+      target: email
+    profiles: ["email"]
+    restart: unless-stopped
+    environment:
+      NATS_URL: nats://nats:4222
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    secrets:
+      - email_config
+    depends_on:
+      nats:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   traefik:
     image: traefik:v3.3
     restart: unless-stopped
@@ -186,6 +211,10 @@ services:
     depends_on:
       - core
       - web
+
+secrets:
+  email_config:
+    file: ./email.toml
 
 volumes:
   db-data:
