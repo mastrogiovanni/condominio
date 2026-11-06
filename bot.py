@@ -48,6 +48,17 @@ BRIDGE_DIR = os.path.join(PROJECT_DIR, "whatsapp-bridge")
 WHATSAPP_AUTH_DIR = os.path.abspath(os.getenv("WHATSAPP_AUTH_DIR", os.path.join(BRIDGE_DIR, "auth")))
 DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", "8088"))
 
+
+def _env_flag(name: str, default: bool = True) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if not value:
+        return default
+    return value not in ("0", "false", "no", "off")
+
+
+WHATSAPP_ENABLED = _env_flag("WHATSAPP_ENABLED")
+TELEGRAM_ENABLED = _env_flag("TELEGRAM_ENABLED")
+
 # --- Configurazione di Pi (tutta da .env) ------------------------------------
 PI_PROVIDER = os.getenv("PI_PROVIDER")
 PI_MODEL = os.getenv("PI_MODEL")
@@ -513,13 +524,17 @@ async def run():
     web_runner = None
 
     try:
-        if os.path.isdir(os.path.join(BRIDGE_DIR, "node_modules")):
+        if not WHATSAPP_ENABLED:
+            log.info("WHATSAPP_ENABLED=false: canale WhatsApp spento")
+        elif os.path.isdir(os.path.join(BRIDGE_DIR, "node_modules")):
             whatsapp = WhatsAppBridge(BRIDGE_DIR, WHATSAPP_AUTH_DIR, handle_whatsapp)
             tasks.append(asyncio.create_task(whatsapp.run()))
         else:
             log.warning("whatsapp-bridge/node_modules assente (npm ci): canale WhatsApp spento")
 
-        if TELEGRAM_TOKEN:
+        if not TELEGRAM_ENABLED:
+            log.info("TELEGRAM_ENABLED=false: canale Telegram spento")
+        elif TELEGRAM_TOKEN:
             tasks.append(asyncio.create_task(run_telegram()))
         else:
             log.info("Token Telegram assente: canale Telegram spento")
