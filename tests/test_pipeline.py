@@ -36,7 +36,11 @@ class FakeStore:
     async def retry(self, msg_id, attempt):
         self.rows[msg_id]["attempts"] = attempt
 
-    async def finish(self, msg_id, **fields):
+    async def finish(self, msg_id, *, status, reply, error, model=None, tools=None, tokens_in=None,
+                     tokens_out=None, cost=None):
+        """Stessa firma di store.Store.finish: un argomento mancante deve far fallire i test."""
+        fields = dict(status=status, reply=reply, error=error, model=model, tools=tools,
+                      tokens_in=tokens_in, tokens_out=tokens_out, cost=cost)
         if self.fail_finish:
             self.fail_finish -= 1
             raise OSError("database giù")

@@ -188,7 +188,8 @@ class Core:
         # 5. Risposta definitiva per email: in chat solo l'avviso, poi la conversazione si chiude
         if result.email:
             reply = await self._schedule_email(m, result.email)
-            await self._finish(m.id, status="answered", reply=reply, model=result.model,
+            # error: un eventuale errore di Pi dopo lo strumento (l'email parte comunque)
+            await self._finish(m.id, status="answered", reply=reply, error=result.error, model=result.model,
                                tools=result.tools + [f"email: {mask_email(result.email['to'])}"],
                                tokens_in=result.tokens_in, tokens_out=result.tokens_out, cost=result.cost)
             log.info("REPLY READY (email): %s chat_id=%s: %r", m.id, m.chat_id, reply)
