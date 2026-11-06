@@ -3,6 +3,7 @@
 #   whatsapp   ponte Baileys (Node) + bot Python
 #   telegram   bot Python
 #   web        chat web (PWA) Python
+#   email      bozze di e-mail su IMAP (Aruba) + comando draft_email.py
 # Tutte partono dalla stessa base (Node + Python con uv): i livelli comuni sono condivisi.
 
 FROM node:22-bookworm-slim AS base
@@ -69,3 +70,10 @@ ENV WEBCHAT_DATA_DIR=/data/webchat \
 USER node
 EXPOSE 8081
 CMD ["/app/.venv/bin/python", "bot_web.py"]
+
+# --- Bozze e-mail (IMAP) -------------------------------------------------------
+FROM base AS email
+COPY channel.py mail_drafts.py bot_email.py draft_email.py ./
+ENV EMAIL_CONFIG=/run/secrets/email_config
+USER node
+CMD ["/app/.venv/bin/python", "bot_email.py"]

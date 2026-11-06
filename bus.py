@@ -12,6 +12,10 @@ Fuori dagli stream, senza garanzie perché non servono:
   condominio.event.<source>  "sta scrivendo" e avviso di attesa
   condominio.receipt         esito della consegna, mostrato nella dashboard
   bucket KV condominio_status  stato dei canali (QR di WhatsApp, utente Telegram...) per la dashboard
+
+Bozze di e-mail (servizio bot_email.py, comando draft_email.py):
+  condominio.email.draft     (stream CONDOMINIO_EMAIL, consumatore durevole "email")
+  condominio.email_result    esito del salvataggio della bozza, senza garanzie
 """
 import asyncio
 import json
@@ -40,6 +44,8 @@ OUT_STREAM, OUT_PREFIX = "CONDOMINIO_OUT", "condominio.out"
 EVENT_PREFIX = "condominio.event"
 RECEIPT_SUBJECT = "condominio.receipt"
 STATUS_BUCKET = "condominio_status"
+EMAIL_STREAM, EMAIL_SUBJECT = "CONDOMINIO_EMAIL", "condominio.email.draft"
+EMAIL_RESULT_SUBJECT = "condominio.email_result"
 
 DUPLICATE_WINDOW = float(os.getenv("NATS_DUPLICATE_WINDOW", str(24 * 3600)))  # secondi
 ACK_WAIT = 60          # senza conferma né heartbeat entro questo tempo, il messaggio torna in coda
@@ -149,6 +155,50 @@ class Outbound:
         return msg
 
 
+@dataclass
+class EmailDraft:
+    """Richiesta di creare una bozza di e-mail, pubblicata su condominio.email.draft.
+
+    Il servizio e-mail la salva nella cartella Bozze della casella IMAP: non la invia.
+    `id` deve essere stabile: la stessa richiesta, ripubblicata, non crea una seconda bozza.
+    """
+    id: str
+    subject: str
+    body: str
+    to: list[str] = field(default_factory=list)
+    cc: list[str] = field(default_factory=list)
+    bcc: list[str] = field(default_factory=list)
+    html: str | None = None            # alternativa HTML facoltativa al testo
+    created_at: str = field(default_factory=_now)
+
+    def validate(self) -> "EmailDraft":
+        if not self.id or not isinstance(self.id, str):
+            raise ValueError("id mancante")
+        if not isinstance(self.subject, str) or not isinstance(self.body, str):
+            raise ValueError("oggetto e testo devono essere stringhe")
+        if not self.subject.strip() and not self.body.strip():
+            raise ValueError("bozza vuota: servono almeno oggetto o testo")
+        for name in ("to", "cc", "bcc"):
+            value = getattr(self, name)
+            if not isinstance(value, list) or not all(isinstance(a, str) and a.strip() for a in value):
+                raise ValueError(f"{name}: deve essere un elenco di indirizzi")
+            if any("\r" in a or "\n" in a for a in value):
+                raise ValueError(f"{name}: indirizzo non valido")
+        if "\r" in self.subject or "\n" in self.subject:
+            raise ValueError("oggetto su più righe")
+        return self
+
+    def to_bytes(self) -> bytes:
+        return json.dumps(asdict(self), ensure_ascii=False).encode()
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "EmailDraft":
+        raw = json.loads(data)
+        if not isinstance(raw, dict):
+            raise ValueError("formato non valido")
+        return _from_dict(cls, raw).validate()
+
+
 # ---------------------------------------------------------------------------
 # Connessione
 # ---------------------------------------------------------------------------
@@ -178,6 +228,7 @@ class Bus:
         self.js = self.nc.jetstream(timeout=PUBLISH_TIMEOUT)
         await self._ensure_stream(IN_STREAM, f"{IN_PREFIX}.*")
         await self._ensure_stream(OUT_STREAM, f"{OUT_PREFIX}.*")
+        await self._ensure_stream(EMAIL_STREAM, EMAIL_SUBJECT)
         try:
             self.kv = await self.js.key_value(STATUS_BUCKET)
         except BucketNotFoundError:
@@ -224,6 +275,13 @@ class Bus:
         if ack.duplicate:
             log.info("Risposta %s già in coda: doppione scartato", msg.id)
 
+    async def publish_email_draft(self, draft: EmailDraft):
+        ack = await self.js.publish(EMAIL_SUBJECT, draft.validate().to_bytes(),
+                                    headers={"Nats-Msg-Id": "email:" + draft.id})
+        if ack.duplicate:
+            log.info("Bozza %s già in coda: doppione scartato", draft.id)
+        return ack
+
     # --- Messaggi senza garanzie -------------------------------------------------
 
     async def _publish_best_effort(self, subject: str, data: dict):
@@ -242,6 +300,12 @@ class Bus:
     async def receipt(self, out: Outbound, error: str | None = None):
         await self._publish_best_effort(RECEIPT_SUBJECT, {"id": out.in_reply_to, "ok": error is None,
                                                           "error": error})
+
+    async def email_result(self, draft_id: str, error: str | None = None, folder: str | None = None,
+                           existing: bool = False, retrying: bool = False):
+        await self._publish_best_effort(EMAIL_RESULT_SUBJECT, {
+            "id": draft_id, "ok": error is None, "error": error, "folder": folder, "existing": existing,
+            "retrying": retrying})
 
     async def subscribe_events(self, source: str, handler: Callable[[dict], Awaitable[None]]):
         async def cb(msg):

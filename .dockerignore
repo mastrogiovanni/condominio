@@ -1,5 +1,5 @@
 # Allowlist: nell'immagine entra solo ciò che è elencato qui sotto.
-# Restano fuori .env, mcp/.env, credentials_backup.env, whatsapp-echo/auth, .pi-agent e documenti/ (montata a runtime).
+# Restano fuori .env, email.toml, mcp/.env, credentials_backup.env, whatsapp-echo/auth, .pi-agent e documenti/ (montata a runtime).
 *
 !pyproject.toml
 !uv.lock
@@ -11,6 +11,9 @@
 !bot_telegram.py
 !bot_whatsapp.py
 !bot_web.py
+!bot_email.py
+!mail_drafts.py
+!draft_email.py
 !security.py
 !store.py
 !whatsapp.py

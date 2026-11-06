@@ -1,0 +1,22 @@
+# Configurazione del servizio e-mail (bot_email.py): copiare in email.toml e compilare.
+#   cp email.example.toml email.toml && chmod 600 email.toml
+# email.toml contiene la password: è in .gitignore e non entra nelle immagini Docker
+# (compose.yaml lo monta come secret in sola lettura).
+
+[imap]
+# Aruba, posta ordinaria: imaps.aruba.it — PEC: imaps.pec.aruba.it
+host = "imaps.aruba.it"
+# IMAP su SSL/TLS
+port = 993
+# Indirizzo completo della casella
+username = "nome@dominio.it"
+password = ""
+# Cartella in cui salvare le bozze. Vuoto: rilevata dal server (attributo \Drafts),
+# altrimenti la prima tra Drafts, INBOX.Drafts, Bozze, INBOX.Bozze
+drafts_folder = ""
+# Secondi di attesa massima per il server
+timeout = 30
+
+[draft]
+# Mittente delle bozze (intestazione From). Vuoto: l'indirizzo in username
+from = "Condominio <nome@dominio.it>"

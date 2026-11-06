@@ -133,6 +133,49 @@ docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.j
 (il codice compare nei log e nell'interfaccia web). `CEDHOUSE_ENABLED=false` spegne
 il portale.
 
+## Bozze di e-mail (IMAP Aruba)
+
+Il servizio `email` (`bot_email.py`) preleva le richieste dalla coda `condominio.email.draft` (stream
+`CONDOMINIO_EMAIL`) e salva una **bozza** nella cartella Bozze della casella IMAP: non invia nulla,
+la mail resta da rivedere e spedire dalla webmail o dal client di posta.
+
+```
+draft_email.py ──► condominio.email.draft ──► email ──► IMAP (imaps.aruba.it:993), cartella Bozze
+```
+
+1. Credenziali in un file di configurazione, fuori da git e dalle immagini Docker:
+
+   ```bash
+   cp email.example.toml email.toml && chmod 600 email.toml   # poi compila username e password
+   ```
+
+   Server Aruba: `imaps.aruba.it` per la posta ordinaria, `imaps.pec.aruba.it` per la PEC, porta
+   **993** (IMAP su SSL). La cartella Bozze viene rilevata dal server; si può indicarla con
+   `drafts_folder`.
+2. Avvio: il servizio fa parte del profilo `email`, così chi non ha `email.toml` non ne è toccato:
+
+   ```bash
+   docker compose --profile email up -d --build email   # oppure COMPOSE_PROFILES=email in .env
+   ```
+
+3. Creare una bozza (NATS non ha porte pubblicate: il comando si lancia nel container):
+
+   ```bash
+   docker compose exec email /app/.venv/bin/python draft_email.py \
+     --to mario.rossi@example.com --cc anna@example.com \
+     --subject "Convocazione assemblea" --body "Gentili condomini, ..." --wait 30
+   ```
+
+   Il testo si può passare anche con `--body-file testo.txt` o da stdin, e una versione HTML con
+   `--html-file`. Senza Docker: `./run.sh email` e `uv run draft_email.py ...` (con `NATS_URL`).
+
+Il messaggio sulla coda è JSON:
+`{"id": "...", "to": ["..."], "cc": [], "bcc": [], "subject": "...", "body": "...", "html": null}`.
+Lo stesso `id` non produce mai due bozze: JetStream scarta i doppioni entro 24 ore e, oltre, il
+servizio trova nella cartella Bozze il messaggio con lo stesso Message-ID. Se il server IMAP non
+risponde la richiesta resta in coda e viene ritentata (fino a `EMAIL_MAX_ATTEMPTS`, circa 4 ore);
+le richieste non valide vengono scartate. `--wait` mostra l'esito (`condominio.email_result`).
+
 ## Comandi utili
 
 ```bash
