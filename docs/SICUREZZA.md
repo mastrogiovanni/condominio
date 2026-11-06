@@ -10,7 +10,7 @@ non ci affidiamo al prompt: anche se il modello venisse manipolato ("ignora le i
 gli strumenti per fare danni.
 
 ```
-Telegram/WhatsApp ──► bot.py + security.py ──► Pi (processo per chat) ──► harness/guard.ts ──► documenti/
+Telegram/WhatsApp/web ──► bot.py + security.py ──► Pi (processo per chat) ──► harness/guard.ts ──► documenti/
                       1 accessi                 4 flag di avvio            6 allowlist strumenti
                       2 limite frequenza        5 ambiente ristretto       7 confinamento percorsi
                       3 validazione input       9 sessioni isolate         8 input/risultati
@@ -22,6 +22,7 @@ Telegram/WhatsApp ──► bot.py + security.py ──► Pi (processo per chat
 | # | Dove | Cosa fa | Contro cosa protegge |
 |---|---|---|---|
 | 1 | `security.py` `AccessControl`, `WhatsAppAccess` | Telegram: allowlist opzionale `ALLOWED_USER_IDS` / `ALLOWED_CHAT_IDS`. WhatsApp: `WHATSAPP_ALLOWED_SENDERS`, **vuota = nessuno**; ai non autorizzati non si risponde e il loro testo non viene salvato né registrato nei log | Uso da parte di estranei, costi, risposte ai contatti personali del numero collegato |
+| 1b | `webchat.py` | Chat web: cookie casuale firmato (HMAC, `HttpOnly`, `SameSite=Strict`), codice d'accesso opzionale `WEBCHAT_ACCESS_CODE` con blocco dopo 10 tentativi errati per IP; ogni cookie vede solo la propria conversazione; solo richieste JSON (niente CSRF da form); server separato dall'interfaccia di amministrazione | Lettura delle conversazioni altrui, uso da parte di estranei |
 | 2 | `security.py` `RateLimiter` | Max `RATE_LIMIT_MESSAGES` ogni `RATE_LIMIT_WINDOW` s e `RATE_LIMIT_DAILY` al giorno per utente | Abuso, spam, esaurimento del budget API |
 | 3 | `security.py` `sanitize_input` | Lunghezza max (`MAX_MESSAGE_CHARS`), rimozione caratteri invisibili, neutralizzazione di `/…` e `!…` | Istruzioni nascoste, comandi Pi (`/skill:`, template) |
 | 4 | `bot.py` `build_command` | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`, poi carica **solo** `guard.ts`, le skill in `harness/skills` e `harness/system.md`; `--tools` con allowlist | Estensioni/skill/AGENTS.md esterni, tool bash/write/edit |
@@ -54,14 +55,23 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
 - **Log, database e sessioni contengono le conversazioni** (dati personali). Proteggere `LOG_FILE`,
   i volumi Docker `db-data` e `pi-agent` (o `.pi-agent/sessions/` senza Docker) e definire per quanto
   conservarli: al momento nulla viene cancellato automaticamente.
-- **L'interfaccia web non ha login.** Mostra le conversazioni e il QR di collegamento, perciò
-  `compose.yaml` la pubblica solo su `127.0.0.1`. Da un altro computer usare un tunnel SSH
-  (`ssh -L 8088:localhost:8088 server`); non cambiare il binding senza aggiungere un'autenticazione.
+- **L'interfaccia di amministrazione non ha un login suo.** Mostra le conversazioni e il QR di
+  collegamento: su internet è raggiungibile solo da `/admin/` tramite Traefik, con la password di
+  `DASHBOARD_BASIC_AUTH` (senza, `docker compose` non parte). La porta diretta `DASHBOARD_PORT` resta
+  solo su `127.0.0.1`: non cambiare il binding. Scegliere una password lunga: Traefik non limita i
+  tentativi.
 - **Il volume `whatsapp-auth` equivale all'accesso al numero**: chi lo possiede può leggere e inviare
   messaggi a nome di quel numero.
 - **Le barriere di Pi sono dentro Pi** (`guard.ts`). Con Docker il processo gira in un container senza
   privilegi con `documenti/` in sola lettura, ma condivide il container con il bot; senza Docker gira con
   il tuo utente.
+- **La chat web senza `WEBCHAT_ACCESS_CODE` è aperta a chiunque raggiunga la pagina**, e il limite di
+  frequenza vale per cookie: cancellando i cookie se ne ottiene uno nuovo. Se è pubblicata su internet
+  impostare il codice. Il codice è condiviso tra tutti i condomini, non identifica la persona: per il
+  portale CedHouse vale lo stesso avvertimento del README.
+- **Chi ha il cookie ha la conversazione**: chi usa lo stesso browser (o ne copia il cookie) vede la
+  chat e, se il condomino si è identificato, i suoi dati del portale. Il segreto che firma i cookie è in
+  `pi-agent/webchat/secret` (o `WEBCHAT_SECRET`).
 - **Senza allowlist il bot risponde a chiunque.** In produzione impostare `ALLOWED_USER_IDS`
   o `ALLOWED_CHAT_IDS` (l'ID compare nei log alla voce `MESSAGE RECEIVED`).
 
@@ -100,6 +110,14 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `DATABASE_URL` | — | PostgreSQL; senza, i messaggi non vengono salvati (impostata da `compose.yaml`) |
 | `POSTGRES_PASSWORD` | valore in `compose.yaml` | Va impostata prima del primo avvio; il database non ha porte pubblicate. Usare un valore casuale: `OutputFilter` lo cancella da ogni risposta |
 | `DASHBOARD_PORT` | 8088 | Porta dell'interfaccia web |
+| `WEBCHAT_ENABLED` | `true` | `false` spegne la chat web |
+| `WEBCHAT_PORT` | 8089 | Porta della chat web (con Docker è raggiungibile solo da Traefik) |
+| `WEBCHAT_TRUST_PROXY` | `false` (`true` in `compose.yaml`) | Legge l'IP del client da `X-Forwarded-For`: solo dietro un proxy |
+| `PUBLIC_HOST` | `mastrogiovanni.ddns.net` | Nome pubblicato da Traefik |
+| `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
+| `DASHBOARD_BASIC_AUTH` | — (obbligatoria) | `utente:hash-bcrypt` per `/admin/`, tra apici singoli in `.env` |
+| `WEBCHAT_ACCESS_CODE` | vuoto = nessun codice | Codice chiesto al primo accesso alla chat web; cambiarlo invalida i cookie emessi |
+| `WEBCHAT_SECRET` | generato in `webchat/secret` | Chiave che firma i cookie della chat web |
 | `RATE_LIMIT_MESSAGES` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_DAILY` | 6 / 60 / 100 | Limiti per utente |
 | `MAX_MESSAGE_CHARS` | 1000 | Lunghezza massima del messaggio |
 | `PI_TIMEOUT` | 300 | Secondi massimi per una risposta |

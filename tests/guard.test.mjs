@@ -49,4 +49,27 @@ await test("cerca_documenti trova 'ascensore'", async () => assert.match(await r
 for (const t of ["/skill:avvisi", "!rm -rf /", "  /model gpt"])
   await test(`input neutralizzato: ${t}`, async () => assert.equal((await handlers.input({ text: t })).action, "transform"));
 
+// Portale CedHouse: strumenti in allowlist, parametri e campi sensibili nascosti
+const ced = await jiti.import(path.join(ROOT, "harness/cedhouse.ts"));
+await test("strumenti del portale in allowlist", async () => {
+  for (const t of ced.PORTALE_TOOLS) assert.equal(await toolCall(t, {}), undefined);
+});
+await test("schema senza condominio/soggetto/destinatario/allega_file", async () => {
+  const s = ced.toPiSchema({ type: "object", required: ["cartella", "condominio"], properties: {
+    cartella: { type: "string", title: "Cartella" },
+    dal: { anyOf: [{ type: "string" }, { type: "null" }], default: null },
+    condominio: { type: "string" }, soggetto: { type: "string" },
+    destinatario: { type: "string" }, allega_file: { type: "boolean" } } });
+  assert.deepEqual(Object.keys(s.properties), ["cartella", "dal"]);
+  assert.deepEqual(s.required, ["cartella"]);
+  assert.deepEqual(s.properties.dal, { type: "string" });
+});
+await test("risultati senza percorsi né destinatari", async () => {
+  const out = ced.resultText([
+    { type: "text", text: JSON.stringify({ file: "/tmp/x.pdf", documenti: [{ titolo: "T", destinatari: ["Rossi"], destinatario: "Bianchi" }] }) },
+    { type: "resource", resource: { blob: "AAAA" } }]);
+  assert.doesNotMatch(out, /x\.pdf|Rossi|Bianchi|AAAA/);
+  assert.match(out, /"titolo": "T"/);
+});
+
 console.log(`\n${n} test superati`);

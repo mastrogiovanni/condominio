@@ -31,6 +31,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("condominio")
 
 import dashboard  # noqa: E402
+import webchat  # noqa: E402
 from security import AccessControl, OutputFilter, RateLimiter, WhatsAppAccess, sanitize_input  # noqa: E402
 from store import Store  # noqa: E402
 from whatsapp import WhatsAppBridge  # noqa: E402
@@ -47,6 +48,7 @@ DOCS_DIR = os.path.abspath(os.getenv("CONDOMINIO_DOCS_DIR", os.path.join(PROJECT
 BRIDGE_DIR = os.path.join(PROJECT_DIR, "whatsapp-bridge")
 WHATSAPP_AUTH_DIR = os.path.abspath(os.getenv("WHATSAPP_AUTH_DIR", os.path.join(BRIDGE_DIR, "auth")))
 DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", "8088"))
+WEBCHAT_PORT = int(os.getenv("WEBCHAT_PORT", "8089"))
 
 
 def _env_flag(name: str, default: bool = True) -> bool:
@@ -58,6 +60,7 @@ def _env_flag(name: str, default: bool = True) -> bool:
 
 WHATSAPP_ENABLED = _env_flag("WHATSAPP_ENABLED")
 TELEGRAM_ENABLED = _env_flag("TELEGRAM_ENABLED")
+WEBCHAT_ENABLED = _env_flag("WEBCHAT_ENABLED")
 
 # --- Configurazione di Pi (tutta da .env) ------------------------------------
 PI_PROVIDER = os.getenv("PI_PROVIDER")
@@ -72,8 +75,24 @@ PI_TIMEOUT = float(os.getenv("PI_TIMEOUT", "300"))      # secondi massimi per un
 PI_IDLE_TIMEOUT = float(os.getenv("PI_IDLE_TIMEOUT", "900"))  # chiude i processi inattivi
 PI_MAX_PROCESSES = int(os.getenv("PI_MAX_PROCESSES", "10"))
 
+# --- Portale CedHouse (server MCP in mcp/, collegato a Pi da harness/cedhouse.ts) ---------
+CEDHOUSE_ENABLED = _env_flag("CEDHOUSE_ENABLED") and bool(
+    os.getenv("CEDHOUSE_PHPSESSID") or (os.getenv("CEDHOUSE_USERNAME") and os.getenv("CEDHOUSE_PASSWORD"))
+)
+CEDHOUSE_MCP_COMMAND = os.getenv("CEDHOUSE_MCP_COMMAND") or os.path.join(PROJECT_DIR, "mcp", ".venv", "bin", "cedhouse-mcp")
+# Arrivano al processo Pi solo perché l'estensione le passi al server MCP: il modello non ha
+# strumenti per leggere l'ambiente.
+CEDHOUSE_ENV = ("CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD", "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL")
+# Strumenti registrati da harness/cedhouse.ts (stessi nomi di PORTALE_TOOLS)
+CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
+    "rate_da_pagare", "versamenti", "ultima_detrazione_fiscale", "regolamento_condominio",
+    "elenca_cartelle_documenti", "elenca_documenti", "cerca_documenti", "scarica_documento",
+    "elenca_gestioni", "spese_gestione", "preventivo_consuntivo", "elenco_fatture", "fornitori_condominio",
+)]
+
 # Unici strumenti che Pi può usare (vedi harness/guard.ts)
-PI_TOOLS = "read,elenca_documenti,cerca_documenti,leggi_documento"
+PI_TOOLS = ",".join(["read", "elenca_documenti", "cerca_documenti", "leggi_documento"]
+                    + (CEDHOUSE_TOOLS if CEDHOUSE_ENABLED else []))
 
 # --- Messaggi all'utente -------------------------------------------------------
 WAIT_MESSAGE_DELAY = float(os.getenv("WAIT_MESSAGE_DELAY", "2"))
@@ -116,7 +135,7 @@ def _describe_tool_call(name: str, args: dict | None) -> str:
     return f"{name}: {values[0]}" if values else name  # il primo argomento è il percorso o la ricerca
 
 
-def _pi_env() -> dict:
+def _pi_env(session_dir: str | None = None) -> dict:
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TZ") if k in os.environ}
     env.update({k: os.environ[k] for k in PI_ENV_PASSTHROUGH if k in os.environ})
     env.update({
@@ -125,6 +144,11 @@ def _pi_env() -> dict:
         "CONDOMINIO_DOCS_DIR": DOCS_DIR,
         "CONDOMINIO_SKILLS_DIR": os.path.join(HARNESS_DIR, "skills"),
     })
+    if CEDHOUSE_ENABLED:
+        env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
+        env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
+        if session_dir:
+            env["CONDOMINIO_SESSION_DIR"] = session_dir  # qui l'estensione salva l'identità del condomino
     return env
 
 
@@ -151,6 +175,7 @@ class PiSession:
         cmd += [
             # Solo le risorse che indichiamo esplicitamente
             "--no-extensions", "-e", os.path.join(HARNESS_DIR, "guard.ts"),
+            *(["-e", os.path.join(HARNESS_DIR, "cedhouse.ts")] if CEDHOUSE_ENABLED else []),
             "--no-skills", "--skill", os.path.join(HARNESS_DIR, "skills"),
             "--no-prompt-templates", "--no-themes", "--no-context-files",
             # Niente bash/edit/write/...: solo gli strumenti di sola lettura del condominio
@@ -171,7 +196,7 @@ class PiSession:
         self.process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=DOCS_DIR,
-            env=_pi_env(),
+            env=_pi_env(self.session_dir),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -464,6 +489,19 @@ async def handle_whatsapp(event: dict):
     ))
 
 
+async def handle_webchat(chat_id: str, text: str, send, typing):
+    await process_message(Incoming(
+        channel="web",
+        chat_id=chat_id,      # "web-<hash del cookie>": una sessione Pi per browser
+        sender=chat_id,
+        sender_name=None,
+        text=text,
+        allowed=True,         # l'accesso è già controllato da webchat.py (cookie e codice d'accesso)
+        send=send,
+        typing=typing,
+    ))
+
+
 def dashboard_status() -> dict:
     status = whatsapp.status if whatsapp else {"state": "disabled", "qr": None, "me": None}
     return {**status, "telegram": telegram_status,
@@ -521,7 +559,7 @@ async def run():
 
     await store.connect(os.getenv("DATABASE_URL"))
     tasks = [asyncio.create_task(pool.reap_idle())]
-    web_runner = None
+    web_runner = webchat_runner = None
 
     try:
         if not WHATSAPP_ENABLED:
@@ -539,13 +577,26 @@ async def run():
         else:
             log.info("Token Telegram assente: canale Telegram spento")
 
-        web_runner = await dashboard.start(store, dashboard_status, DASHBOARD_PORT)
-        log.info("🤖 Bot avviato (modello: %s, documenti: %s)", PI_MODEL or "default di Pi", DOCS_DIR)
+        if WEBCHAT_ENABLED:
+            chat = webchat.WebChat(os.path.join(PI_AGENT_DIR, "webchat"), handle_webchat,
+                                   access_code=os.getenv("WEBCHAT_ACCESS_CODE"),
+                                   secret=os.getenv("WEBCHAT_SECRET"),
+                                   trust_proxy=_env_flag("WEBCHAT_TRUST_PROXY", default=False))
+            webchat_runner = await webchat.start(chat, WEBCHAT_PORT)
+        else:
+            log.info("WEBCHAT_ENABLED=false: chat web spenta")
+
+        web_runner = await dashboard.start(store, dashboard_status, DASHBOARD_PORT,
+                                           os.path.join(PI_AGENT_DIR, "sessions"))
+        log.info("🤖 Bot avviato (modello: %s, documenti: %s, portale CedHouse: %s)", PI_MODEL or "default di Pi",
+                 DOCS_DIR, "attivo" if CEDHOUSE_ENABLED else "spento")
         await stop.wait()
     finally:
         log.info("Arresto in corso")
         if web_runner:
             await web_runner.cleanup()
+        if webchat_runner:
+            await webchat_runner.cleanup()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
