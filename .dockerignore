@@ -1,5 +1,5 @@
 # Allowlist: nell'immagine entra solo ciò che è elencato qui sotto.
-# Restano fuori .env, email.toml, mcp/.env, credentials_backup.env, whatsapp-echo/auth, .pi-agent e documenti/ (montata a runtime).
+# Restano fuori .env, email.toml, mcp/.env, credentials_backup.env, .pi-agent e documenti/ (montata a runtime).
 *
 !pyproject.toml
 !uv.lock

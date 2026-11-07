@@ -219,6 +219,5 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `dashboard.py`, `web/` | Interfaccia web di amministrazione (nel core) |
 | `harness/` | Prompt, skill, guardia di Pi e collegamento al portale (`cedhouse.ts`) |
 | `mcp/` | Server MCP del portale CedHouse |
-| `whatsapp-echo/` | Vecchio bot "eco", indipendente da questo |
 
 Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Test: `./tests/run.sh`.
