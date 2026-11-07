@@ -258,5 +258,60 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && events && events.readyState === EventSource.CLOSED) listen();
 });
 
+// ---------- Installazione ----------
+// Android e computer (Chrome, Edge, Samsung Internet) offrono la finestra di installazione con
+// "beforeinstallprompt"; iPhone e iPad no: lì si spiega come aggiungerla dal menu Condividi.
+
+const INSTALL_SNOOZE = 'install-dismissed';
+const SNOOZE_DAYS = 30;
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installPrompt = null;
+
+function snoozed() {
+  try {
+    return Date.now() - Number(localStorage.getItem(INSTALL_SNOOZE) || 0) < SNOOZE_DAYS * 864e5;
+  } catch {
+    return false; // memoria del browser non disponibile (es. navigazione privata)
+  }
+}
+
+function hideInstall(snooze) {
+  $('install').hidden = true;
+  if (snooze) try { localStorage.setItem(INSTALL_SNOOZE, String(Date.now())); } catch { /* pazienza */ }
+}
+
+function offerInstall() {
+  if (!standalone && !snoozed()) $('install').hidden = false;
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault(); // la proponiamo noi con il pulsante, al posto della mini-barra del browser
+  installPrompt = e;
+  offerInstall();
+});
+
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  hideInstall(false);
+});
+
+$('install-btn').addEventListener('click', async () => {
+  if (installPrompt) {
+    const prompt = installPrompt;
+    installPrompt = null; // si può usare una volta sola
+    prompt.prompt();
+    const { outcome } = await prompt.userChoice;
+    hideInstall(outcome === 'dismissed');
+  } else {
+    const steps = $('install-ios');
+    steps.hidden = !steps.hidden;
+  }
+});
+
+$('install-close').addEventListener('click', () => hideInstall(true));
+
+if (ios) offerInstall();
+
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 boot();

@@ -26,6 +26,20 @@
     </div>
   </header>
 
+  <aside id="install" class="install" hidden>
+    <div class="install-row">
+      <img src="/icon-192.png" alt="" width="36" height="36">
+      <p><b>Installa l'app</b><br>Ritrova la chat sulla schermata Home, come un'app.</p>
+      <button id="install-btn" type="button">Installa</button>
+      <button id="install-close" class="close" type="button" aria-label="Non ora">✕</button>
+    </div>
+    <ol id="install-ios" class="install-ios" hidden>
+      <li>Tocca <svg viewBox="0 0 24 24" aria-label="Condividi" role="img"><path d="M12 2.6 7.8 6.8l1.1 1.1 2.3-2.3V15h1.6V5.6l2.3 2.3 1.1-1.1Z"/><path d="M6 10h2.5v1.5H6.5v8.9h11v-8.9h-2V10H18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1Z"/></svg> <b>Condividi</b> nella barra del browser</li>
+      <li>Scegli <b>Aggiungi alla schermata Home</b> (se non c'è, scorri l'elenco in basso)</li>
+      <li>Tocca <b>Aggiungi</b></li>
+    </ol>
+  </aside>
+
   <main id="chat" class="chat" aria-live="polite">
     <div class="notice">🔒 Qui puoi chiedere informazioni su avvisi, regolamento, spese e contatti del condominio.</div>
     <div id="list"></div>

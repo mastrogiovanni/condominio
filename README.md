@@ -97,8 +97,12 @@ consente un solo processo in ascolto.
 ## Chat web
 
 <https://mastrogiovanni.ddns.net> è un'app (PWA) in stile WhatsApp con un'unica conversazione: quella con il
-Condominio. Dal telefono si installa con **Aggiungi a schermata Home**. Il browser viene riconosciuto da
-un cookie: chi torna ritrova la sua conversazione, e ogni browser ha la sua sessione separata.
+Condominio. Si installa sul telefono come un'app: su Android (e da computer con Chrome o Edge) la pagina
+mostra il pulsante **Installa**; su iPhone e iPad lo stesso pulsante spiega come aggiungerla dal menu
+**Condividi → Aggiungi alla schermata Home**. Chi chiude l'invito non lo rivede per 30 giorni.
+
+Il browser viene riconosciuto da un cookie: chi torna ritrova la sua conversazione, e ogni browser ha la
+sua sessione separata.
 
 Senza `WEBCHAT_ACCESS_CODE` chiunque raggiunga la pagina può scrivere al bot: impostare un codice da
 comunicare ai condomini (lo chiede al primo accesso). `WEBCHAT_ENABLED=false` spegne la chat.

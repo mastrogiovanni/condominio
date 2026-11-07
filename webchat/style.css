@@ -232,3 +232,43 @@ body {
   cursor: pointer;
 }
 .login .error { color: #ea0038; }
+
+/* --- Invito a installare l'app --- */
+.install {
+  flex: none;
+  padding: 10px 12px;
+  background: var(--notice);
+  color: var(--notice-text);
+  font-size: 13.5px;
+  box-shadow: var(--shadow);
+}
+.install[hidden] { display: none; }
+.install-row { display: flex; align-items: center; gap: 10px; }
+.install-row img { flex: none; border-radius: 8px; }
+.install-row p { flex: 1; margin: 0; line-height: 1.3; }
+.install-row b { color: var(--text); }
+.install button {
+  flex: none;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+}
+#install-btn {
+  padding: 7px 14px;
+  border-radius: 18px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+.install .close {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--meta);
+  font-size: 16px;
+}
+.install-ios { margin: 10px 0 2px; padding-left: 64px; }
+.install-ios[hidden] { display: none; }
+.install-ios li { margin: 3px 0; }
+.install-ios svg { width: 18px; height: 18px; vertical-align: -3px; fill: var(--link); }
