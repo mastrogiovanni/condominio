@@ -10,7 +10,7 @@ conversazione e la stessa sessione Pi. Server separato dall'interfaccia di ammin
 
 API (tutte con il cookie):
   GET  /api/session   stato dell'accesso; senza codice d'accesso assegna subito il cookie
-  POST /api/login     {"code": "..."} quando è impostato WEBCHAT_ACCESS_CODE
+  POST /api/login     {"code": "..."} codice d'accesso (WEBCHAT_ACCESS_CODE, 5 caratteri A-Z/0-9)
   GET  /api/messages  cronologia della conversazione
   POST /api/messages  {"text": "..."} nuovo messaggio (503 se la coda non è raggiungibile)
   GET  /api/events    Server-Sent Events: nuovi messaggi e indicatore "sta scrivendo"
@@ -54,6 +54,7 @@ MAX_STREAMS_PER_CHAT = 5     # schede aperte contemporaneamente sulla stessa con
 HEARTBEAT = 20               # secondi tra i ping SSE (tengono aperta la connessione dietro i proxy)
 LOGIN_MAX_FAILURES = 10      # tentativi errati del codice d'accesso per IP ogni LOGIN_WINDOW secondi
 LOGIN_WINDOW = 600
+ACCESS_CODE_RE = re.compile(r"^[A-Z0-9]{5}$")  # formato di WEBCHAT_ACCESS_CODE: 5 lettere maiuscole o cifre
 CHAT_ID_RE = re.compile(r"^web-[0-9a-f]{24}$")  # vedi chat_id_of: diventa il nome di un file
 TYPING_TTL = 360             # "sta scrivendo" si spegne da solo se la risposta non arriva (es. core fermo)
 
@@ -264,7 +265,7 @@ class WebChat:
         if not self.access_code:
             ok = True
         else:
-            ok = isinstance(code, str) and hmac.compare_digest(code.strip().encode(), self.access_code.encode())
+            ok = isinstance(code, str) and hmac.compare_digest(code.strip().upper().encode(), self.access_code.encode())
         if not ok:
             self._login_failures[ip].append(time.monotonic())
             log.warning("Codice d'accesso errato dalla chat web (ip=%s)", ip)

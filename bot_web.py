@@ -30,7 +30,7 @@ class WebChannel(Channel):
         super().__init__(bus)
         self.port = port
         self.chat = webchat.WebChat(data_dir, self.submit_web,
-                                    access_code=os.getenv("WEBCHAT_ACCESS_CODE"),
+                                    access_code=os.getenv("WEBCHAT_ACCESS_CODE", "").strip(),
                                     secret=os.getenv("WEBCHAT_SECRET"),
                                     trust_proxy=env_flag("WEBCHAT_TRUST_PROXY", default=False))
 
@@ -66,6 +66,11 @@ class WebChannel(Channel):
 def main():
     if not env_flag("WEBCHAT_ENABLED"):
         return idle("WEBCHAT_ENABLED=false: chat web spenta")
+    code = os.getenv("WEBCHAT_ACCESS_CODE", "").strip()
+    if not webchat.ACCESS_CODE_RE.match(code):
+        # Senza codice valido la chat resterebbe aperta a chiunque: non si avvia
+        return idle("WEBCHAT_ACCESS_CODE mancante o non valido (servono 5 caratteri tra A-Z e 0-9): "
+                    "chat web spenta")
     asyncio.run(run_channel(WebChannel(Bus("web"))))
 
 

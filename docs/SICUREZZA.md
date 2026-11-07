@@ -28,7 +28,7 @@ o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono 
 | # | Dove | Cosa fa | Contro cosa protegge |
 |---|---|---|---|
 | 1 | `security.py` `AccessControl`, `WhatsAppAccess` | Telegram: allowlist opzionale `ALLOWED_USER_IDS` / `ALLOWED_CHAT_IDS`. WhatsApp: `WHATSAPP_ALLOWED_SENDERS`, **vuota = nessuno**; ai non autorizzati non si risponde e il loro testo non viene salvato né registrato nei log | Uso da parte di estranei, costi, risposte ai contatti personali del numero collegato |
-| 1b | `webchat.py` | Chat web: cookie casuale firmato (HMAC, `HttpOnly`, `SameSite=Strict`), codice d'accesso opzionale `WEBCHAT_ACCESS_CODE` con blocco dopo 10 tentativi errati per IP; ogni cookie vede solo la propria conversazione; solo richieste JSON (niente CSRF da form); server separato dall'interfaccia di amministrazione | Lettura delle conversazioni altrui, uso da parte di estranei |
+| 1b | `webchat.py` | Chat web: cookie casuale firmato (HMAC, `HttpOnly`, `SameSite=Strict`), codice d'accesso obbligatorio `WEBCHAT_ACCESS_CODE` (5 caratteri A-Z/0-9) con blocco dopo 10 tentativi errati per IP; ogni cookie vede solo la propria conversazione; solo richieste JSON (niente CSRF da form); server separato dall'interfaccia di amministrazione | Lettura delle conversazioni altrui, uso da parte di estranei |
 | 2 | `security.py` `RateLimiter` | Max `RATE_LIMIT_MESSAGES` ogni `RATE_LIMIT_WINDOW` s e `RATE_LIMIT_DAILY` al giorno per utente | Abuso, spam, esaurimento del budget API |
 | 3 | `security.py` `sanitize_input` | Lunghezza max (`MAX_MESSAGE_CHARS`), rimozione caratteri invisibili, neutralizzazione di `/…` e `!…` | Istruzioni nascoste, comandi Pi (`/skill:`, template) |
 | 4 | `pi_harness.py` `build_command` | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`, poi carica **solo** `guard.ts`, le skill in `harness/skills` e `harness/system.md`; `--tools` con allowlist | Estensioni/skill/AGENTS.md esterni, tool bash/write/edit |
@@ -71,9 +71,9 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
 - **Le barriere di Pi sono dentro Pi** (`guard.ts`). Con Docker il processo gira in un container senza
   privilegi con `documenti/` in sola lettura, ma condivide il container con il bot; senza Docker gira con
   il tuo utente.
-- **La chat web senza `WEBCHAT_ACCESS_CODE` è aperta a chiunque raggiunga la pagina**, e il limite di
-  frequenza vale per cookie: cancellando i cookie se ne ottiene uno nuovo. Se è pubblicata su internet
-  impostare il codice. Il codice è condiviso tra tutti i condomini, non identifica la persona: per il
+- **Il codice della chat web è breve** (5 caratteri, circa 60 milioni di combinazioni): il blocco dopo
+  10 tentativi errati per IP lo protegge dai tentativi a raffica, ma non da chi lo riceve da un condomino.
+  Il limite di frequenza vale per cookie: cancellando i cookie se ne ottiene uno nuovo. Il codice è condiviso tra tutti i condomini, non identifica la persona: per il
   portale CedHouse vale lo stesso avvertimento del README.
 - **Chi ha il cookie ha la conversazione**: chi usa lo stesso browser (o ne copia il cookie) vede la
   chat e, se il condomino si è identificato, i suoi dati del portale. Il segreto che firma i cookie è in
@@ -128,7 +128,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `PUBLIC_HOST` | `mastrogiovanni.ddns.net` | Nome pubblicato da Traefik |
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
 | `DASHBOARD_BASIC_AUTH` | — (obbligatoria) | `utente:hash-bcrypt` per `/admin/`, tra apici singoli in `.env` |
-| `WEBCHAT_ACCESS_CODE` | vuoto = nessun codice | Codice chiesto al primo accesso alla chat web; cambiarlo invalida i cookie emessi |
+| `WEBCHAT_ACCESS_CODE` | obbligatoria | Codice di 5 caratteri (A-Z, 0-9) chiesto nella pagina di login della chat web; senza un valore valido la chat non si avvia; cambiarlo invalida i cookie emessi |
 | `WEBCHAT_SECRET` | generato in `WEBCHAT_DATA_DIR/secret` | Chiave che firma i cookie della chat web |
 | `RATE_LIMIT_MESSAGES` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_DAILY` | 6 / 60 / 100 | Limiti per utente |
 | `MAX_MESSAGE_CHARS` | 1000 | Lunghezza massima del messaggio |
