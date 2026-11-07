@@ -209,6 +209,11 @@ async function boot() {
   }
 }
 
+// Solo lettere e cifre, maiuscole, al massimo 5
+$('code').addEventListener('input', (e) => {
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+});
+
 $('login').addEventListener('submit', async (e) => {
   e.preventDefault();
   const error = $('login-error');
@@ -217,7 +222,7 @@ $('login').addEventListener('submit', async (e) => {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: $('code').value }),
+    body: JSON.stringify({ code: $('code').value.trim().toUpperCase() }),
   }).catch(() => null);
   if (res?.ok) {
     $('code').value = '';
@@ -227,6 +232,18 @@ $('login').addEventListener('submit', async (e) => {
     error.hidden = false;
   }
 });
+
+// Altezza dell'app = parte visibile dello schermo (esclude tastiera e barre del sistema).
+// Con 100dvh/100vh su iPhone e in alcune app installate il fondo finisce sotto lo schermo e il
+// campo per scrivere non si vede.
+function fitViewport() {
+  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  document.documentElement.style.setProperty('--app-height', `${Math.round(h)}px`);
+  if (window.visualViewport) window.scrollTo(0, 0); // iOS sposta la pagina quando apre la tastiera
+}
+fitViewport();
+(window.visualViewport || window).addEventListener('resize', fitViewport);
+window.addEventListener('orientationchange', fitViewport);
 
 function resize() {
   input.style.height = 'auto';

@@ -61,7 +61,7 @@ Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non 
 
 | Indirizzo | Contenuto | Accesso |
 |---|---|---|
-| `https://mastrogiovanni.ddns.net/` | Chat web dei condomini | `WEBCHAT_ACCESS_CODE`, se impostato |
+| `https://mastrogiovanni.ddns.net/` | Chat web dei condomini | codice `WEBCHAT_ACCESS_CODE` |
 | `https://mastrogiovanni.ddns.net/admin/` | Interfaccia di amministrazione | utente e password (`DASHBOARD_BASIC_AUTH`) |
 
 Prima del primo avvio, in `.env`:
@@ -104,8 +104,9 @@ mostra il pulsante **Installa**; su iPhone e iPad lo stesso pulsante spiega come
 Il browser viene riconosciuto da un cookie: chi torna ritrova la sua conversazione, e ogni browser ha la
 sua sessione separata.
 
-Senza `WEBCHAT_ACCESS_CODE` chiunque raggiunga la pagina può scrivere al bot: impostare un codice da
-comunicare ai condomini (lo chiede al primo accesso). `WEBCHAT_ENABLED=false` spegne la chat.
+Prima della chat compare una pagina di login che chiede il codice `WEBCHAT_ACCESS_CODE` (5 caratteri tra
+A-Z e 0-9, uguale per tutti i condomini, impostato in `.env`). Il codice è obbligatorio: senza un valore
+valido la chat web non si avvia. `WEBCHAT_ENABLED=false` spegne la chat.
 
 Le conversazioni sono nel volume `pi-agent`, in `webchat/`.
 

@@ -95,39 +95,46 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_access_code(self):
         await self.client.close()
-        self.client = await self.make_client(access_code="1234")
+        self.client = await self.make_client(access_code="AB12C")
         res = await self.client.get("/api/session")
         self.assertEqual(await res.json(), {"authorized": False, "needs_code": True})
         self.assertNotIn(webchat.COOKIE_NAME, res.cookies)
         self.assertEqual((await self.post("Ciao")).status, 401)
 
-        self.assertEqual((await self.client.post("/api/login", json={"code": "0000"})).status, 403)
-        self.assertEqual((await self.client.post("/api/login", json={"code": "1234"})).status, 200)
+        self.assertEqual((await self.client.post("/api/login", json={"code": "ZZ99Z"})).status, 403)
+        # Le minuscole vengono accettate: il codice è sempre maiuscolo
+        self.assertEqual((await self.client.post("/api/login", json={"code": " ab12c "})).status, 200)
         self.assertEqual((await self.post("Ciao")).status, 201)
 
         # Un cookie firmato con un altro codice non vale
         cookie = self.chat.new_cookie()
-        other = webchat.WebChat(self.tmp.name, None, access_code="9999")
+        other = webchat.WebChat(self.tmp.name, None, access_code="XY34Z")
         self.assertIsNone(other.chat_id_of(cookie))
+
+    def test_access_code_format(self):
+        for ok in ("AB12C", "00000", "ZZZZZ"):
+            self.assertRegex(ok, webchat.ACCESS_CODE_RE)
+        for bad in ("", "AB12", "AB12CD", "ab12c", "AB-12", "1234 "):
+            self.assertIsNone(webchat.ACCESS_CODE_RE.match(bad), bad)
 
     async def test_login_bruteforce_blocked(self):
         await self.client.close()
-        self.client = await self.make_client(access_code="1234")
+        self.client = await self.make_client(access_code="AB12C")
         for _ in range(webchat.LOGIN_MAX_FAILURES):
             await self.client.post("/api/login", json={"code": "x"})
-        self.assertEqual((await self.client.post("/api/login", json={"code": "1234"})).status, 429)
+        self.assertEqual((await self.client.post("/api/login", json={"code": "AB12C"})).status, 429)
 
     async def test_client_ip_behind_proxy(self):
         await self.client.close()
-        self.client = await self.make_client(access_code="1234")
+        self.client = await self.make_client(access_code="AB12C")
         self.chat.trust_proxy = True
         for _ in range(webchat.LOGIN_MAX_FAILURES):
             await self.client.post("/api/login", json={"code": "x"},
                                    headers={"X-Forwarded-For": "6.6.6.6, 1.1.1.1"})
         # Il primo IP lo sceglie il client: conta solo l'ultimo, scritto dal proxy
-        blocked = await self.client.post("/api/login", json={"code": "1234"}, headers={"X-Forwarded-For": "1.1.1.1"})
+        blocked = await self.client.post("/api/login", json={"code": "AB12C"}, headers={"X-Forwarded-For": "1.1.1.1"})
         self.assertEqual(blocked.status, 429)
-        other = await self.client.post("/api/login", json={"code": "1234"}, headers={"X-Forwarded-For": "2.2.2.2"})
+        other = await self.client.post("/api/login", json={"code": "AB12C"}, headers={"X-Forwarded-For": "2.2.2.2"})
         self.assertEqual(other.status, 200)
 
     async def test_invalid_requests(self):

@@ -56,8 +56,10 @@
   <form id="login" class="login" hidden>
     <img src="/icon.svg" alt="" width="96" height="96">
     <h2>Benvenuto</h2>
-    <p>Inserisci il codice d'accesso ricevuto dall'amministratore.</p>
-    <input id="code" type="password" autocomplete="one-time-code" placeholder="Codice d'accesso" required>
+    <p>Inserisci il codice d'accesso di 5 caratteri ricevuto dall'amministratore.</p>
+    <input id="code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters"
+           autocorrect="off" spellcheck="false" maxlength="5" pattern="[A-Z0-9]{5}" placeholder="XXXXX"
+           aria-label="Codice d'accesso (5 caratteri)" required>
     <p id="login-error" class="error" hidden></p>
     <button type="submit">Entra</button>
   </form>

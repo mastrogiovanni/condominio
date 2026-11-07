@@ -1,6 +1,6 @@
 // Service worker: rende l'app installabile e la apre anche senza rete.
 // Le chiamate /api/ non passano mai dalla cache: la conversazione è sempre quella del server.
-const CACHE = 'condominio-v3';
+const CACHE = 'condominio-v4';
 const SHELL = ['/', '/app.js', '/style.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
