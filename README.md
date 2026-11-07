@@ -223,7 +223,7 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `store.py` | Archivio dei messaggi su PostgreSQL |
 | `dashboard.py`, `web/` | Interfaccia web di amministrazione (nel core) |
 | `harness/` | Prompt, skill, guardia di Pi e collegamento al portale (`cedhouse.ts`) |
-| `mcp/` | Server MCP del portale CedHouse |
+| `mcp/` | Server MCP del portale CedHouse e del gestionale interventi Gestendo (con il comando `gestendo`) |
 
 Architettura ed endpoint: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Messaggi NATS: [docs/NATS.md](docs/NATS.md).
 Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Test: `./tests/run.sh`.

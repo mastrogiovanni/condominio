@@ -33,6 +33,11 @@ uv run cedhouse-mcp      # avvio su stdio (per verificare che parta: Ctrl+C per 
 
 ### Configurazione (`mcp/.env` oppure variabili d'ambiente)
 
+I server leggono `mcp/.env`, poi il `.env` del progetto, poi la cartella corrente. Le variabili
+d'ambiente hanno la precedenza. Ogni variabile va scritta **in un solo file**: le credenziali CedHouse
+stanno nel `.env` del progetto (le usa anche Docker), mentre `mcp/.env` contiene solo le impostazioni
+locali (es. `CEDHOUSE_SOLO_DATI_PERSONALI`, `GESTENDO_*`).
+
 | Variabile | Descrizione |
 |---|---|
 | `CEDHOUSE_USERNAME`, `CEDHOUSE_PASSWORD` | credenziali del portale. Il server fa login da solo e rifà il login quando la sessione scade. **Consigliato.** |
@@ -177,3 +182,66 @@ Non salvare pagine reali del portale nel repository come fixture: contengono dat
 - L'esplorazione è stata fatta con un'utenza di amministrazione. Con l'utenza di un condomino le
   pagine *Personali* dovrebbero avere lo stesso markup di *Altri soggetti*, ma non è verificato.
 - La ricerca nei documenti guarda i metadati e il testo delle email, non il contenuto dei PDF.
+
+---
+
+# Gestendo MCP
+
+Secondo server della stessa cartella: collega l'assistente a **Gestendo** (`https://app.gestendo.it`),
+il gestionale della ditta di manutenzione. Serve a **segnalare guasti** creando *Interventi* e a
+**seguirne lo stato**. Funzionamento del portale: [docs/API_GESTENDO.md](docs/API_GESTENDO.md).
+
+### Configurazione
+
+| Variabile | Descrizione |
+|---|---|
+| `GESTENDO_USERNAME`, `GESTENDO_PASSWORD` | credenziali, in `mcp/.env` o nel `.env` del progetto. Il server apre la pagina di login `https://app.gestendo.it/index.jsp`, che assegna il `JSESSIONID`, poi invia le credenziali. Quando la sessione scade ripete il login da solo. |
+| `GESTENDO_AMMINISTRATORE` | valore predefinito del campo AMMINISTRATORE dei nuovi interventi (es. `DI STEFANO M.`). |
+| `GESTENDO_SOLA_LETTURA` | `true`: lo strumento `crea_intervento` non viene registrato e il comando `crea` è disabilitato. |
+| `GESTENDO_STATE_FILE` | ultimo stato visto da `aggiornamenti_interventi`. Default: `~/.cache/gestendo-mcp/stato.json`. |
+| `GESTENDO_TRANSPORT` | `stdio` (default) oppure `http` (su `GESTENDO_HOST:GESTENDO_PORT`, default `127.0.0.1:8766`). |
+
+```bash
+claude mcp add gestendo -- uv run --directory /percorso/condominio/mcp gestendo-mcp
+```
+
+### Strumenti
+
+| Strumento | Cosa fa |
+|---|---|
+| `crea_intervento(condominio, descrizione, categoria?, criticita?, referente?, amministratore?, tecnico?, inizio?, fine?, anteprima?, forza?)` | crea l'intervento (situazione APERTO/IN LAVORAZ.) e restituisce id e numero. Si ferma se trova un intervento aperto con la stessa descrizione sullo stesso condominio negli ultimi 30 giorni (`forza=true` per crearlo comunque). `anteprima=true` mostra cosa verrebbe inviato. |
+| `stato_interventi(interventi)` | per ogni numero (`887/2026`) o id: situazione, appuntamento, `chiuso`. Una richiesta ogni 30 interventi, circa 100 caratteri per intervento. |
+| `aggiornamenti_interventi(pagine?)` | solo le **differenze** dall'ultimo controllo: interventi nuovi e cambi di situazione, appuntamento o tecnici. La prima chiamata memorizza lo stato di tutti gli interventi. |
+| `cerca_interventi(condominio?, situazione?, testo?, tecnico?, inseriti_dal?, inseriti_al?, ordinamento?, pagina?, completo?)` | ricerca, 30 per pagina. `situazione` accetta nomi, id, `aperti` e `chiusi`. |
+| `dettaglio_intervento(intervento, includi_relazione?, includi_allegati?)` | tutti i dati di un intervento. Relazione tecnica e allegati solo se richiesti. |
+| `elenco_condomini(cerca?)`, `elenco_tecnici()` | dati di riferimento (in cache per 30 minuti). |
+
+Tutte le ricerche sono limitate ai condomini visibili all'utenza. Il server non modifica né cancella
+interventi esistenti.
+
+### Riga di comando
+
+Il comando `gestendo` usa le stesse funzioni:
+
+```bash
+cd mcp
+uv run gestendo condomini pirandello
+uv run gestendo crea "Pirandello 9" "Perdita acqua scala B piano 2, int. 5" --categoria idraulico --criticita alta --referente "Rossi 333 1234567"
+uv run gestendo stato 887/2026 873/2026
+uv run gestendo cerca --condominio "Casal Bianco" --situazione aperti
+uv run gestendo dettaglio 887/2026 --relazione
+uv run gestendo novita              # cosa è cambiato dall'ultimo controllo
+uv run gestendo tecnici
+```
+
+`crea` mostra prima il riepilogo e chiede conferma (`-y` per saltarla, `--anteprima` per non creare
+nulla). Con `--json` l'output è JSON.
+
+### Limiti noti
+
+- Senza API ufficiale, un cambio di layout può rompere i parser (test in `tests/test_gestendo.py`).
+- Ogni richiesta a Gestendo scarica la pagina completa (200-550 KB). Il server ne estrae solo i campi utili.
+- `aggiornamenti_interventi` guarda gli ultimi modificati (`data_modifica`). Un cambio su un intervento
+  fuori dalle prime `pagine` × 30 posizioni non viene visto.
+- La creazione segue il form del browser, ma alla data della scrittura non era ancora stata provata
+  creando un intervento reale.

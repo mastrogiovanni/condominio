@@ -43,7 +43,10 @@ log = logging.getLogger("cedhouse_mcp")
 # ---------------------------------------------------------------------------
 
 _PKG_ROOT = Path(__file__).resolve().parents[2]  # .../mcp
+# Configurazione: mcp/.env, poi il .env del progetto (dove stanno le credenziali usate anche da
+# Docker), poi la cartella corrente. Le variabili già presenti nell'ambiente hanno la precedenza.
 load_dotenv(_PKG_ROOT / ".env")
+load_dotenv(_PKG_ROOT.parent / ".env")
 load_dotenv()
 
 
