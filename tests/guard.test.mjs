@@ -72,4 +72,63 @@ await test("risultati senza percorsi né destinatari", async () => {
   assert.match(out, /"titolo": "T"/);
 });
 
+// Segnalazione guasti (Gestendo): strumenti in allowlist, validazione, conferma, limite giornaliero
+const gest = await jiti.import(path.join(ROOT, "harness/gestendo.ts"));
+const datiOk = { condominio: " Via  Pirandello 9 ", tipologia: "Elettricita", dove: "Scala B, piano 2",
+  descrizione: "Le luci delle scale non si accendono a nessun piano da ieri sera", urgenza: "media",
+  nome: "Mario Rossi", abitazione: "Scala B, int. 5", telefono: "333 1234567" };
+await test("strumenti di segnalazione in allowlist", async () => {
+  for (const t of gest.GESTENDO_TOOLS) assert.equal(await toolCall(t, {}), undefined);
+});
+await test("gli altri strumenti di Gestendo restano bloccati", async () => {
+  for (const t of ["crea_intervento", "cerca_interventi", "dettaglio_intervento", "elenco_tecnici", "aggiornamenti_interventi"])
+    assert.equal((await toolCall(t, {}))?.block, true);
+});
+await test("validaDati normalizza e accetta dati completi", async () => {
+  const d = gest.validaDati(datiOk);
+  assert.equal(d.condominio, "Via Pirandello 9");
+  assert.equal(d.tipologia, "elettricità");
+  assert.equal(d.urgenza, "MEDIA");
+});
+for (const [campo, valore] of [["telefono", "chiamami"], ["telefono", "12345"], ["nome", "Mario"], ["abitazione", ""],
+                               ["urgenza", "SUBITO"], ["descrizione", "rotto"], ["dove", ""]])
+  await test(`validaDati rifiuta ${campo}=${JSON.stringify(valore)}`, async () =>
+    assert.throws(() => gest.validaDati({ ...datiOk, [campo]: valore })));
+for (const t of ["ascensore", "riscaldamento", "pulizie", "GIARDINAGGIO", ""])
+  await test(`tipologia non ammessa: ${JSON.stringify(t)} -> amministratore`, async () =>
+    assert.throws(() => gest.validaDati({ ...datiOk, tipologia: t }), /amministratore/));
+await test("ogni tipologia ha una categoria Gestendo", async () => {
+  for (const [t, cat] of Object.entries(gest.TIPOLOGIE)) {
+    assert.match(cat, /^(EDILE|IDRAULICO|ELETTRICO|FABBRILE)$/);
+    assert.equal(gest.argsCrea(gest.validaDati({ ...datiOk, tipologia: t })).categoria, cat);
+  }
+});
+await test("argsCrea: chi segnala nel testo e come referente; niente tecnico, date o forza", async () => {
+  const a = gest.argsCrea(gest.validaDati(datiOk));
+  assert.deepEqual(Object.keys(a).sort(), ["categoria", "condominio", "criticita", "descrizione", "referente"]);
+  assert.equal(a.referente, "Mario Rossi (Scala B, int. 5), tel. 333 1234567");
+  assert.match(a.descrizione, /^ELETTRICITÀ - SCALA B, PIANO 2 - Le luci/);
+  assert.match(a.descrizione, /Segnalato via chat da Mario Rossi \(Scala B, int\. 5\), tel\. 333 1234567\./);
+});
+await test("la conferma vale solo per gli stessi dati del riepilogo", async () => {
+  const k1 = gest.chiave(gest.validaDati(datiOk));
+  assert.notEqual(k1, gest.chiave(gest.validaDati({ ...datiOk, dove: "Scala C" })));
+  assert.equal(k1, gest.chiave(gest.validaDati({ ...datiOk, condominio: "Via Pirandello 9" })));
+});
+await test("limite giornaliero: conta solo le segnalazioni create oggi", async () => {
+  const ora = new Date("2026-11-07T10:00:00Z");
+  const lista = [
+    { id: 1, data: "2026-11-07T08:00:00Z", tipo: "creata" },
+    { id: 2, data: "2026-11-07T09:00:00Z", tipo: "esistente" },
+    { id: 3, data: "2026-11-06T09:00:00Z", tipo: "creata" }];
+  assert.equal(gest.createOggi(lista, ora), 1);
+});
+await test("errori del server senza nomi di strumenti né id", async () => {
+  assert.doesNotMatch(gest.erroreLeggibile("Nessun condominio corrisponde a 'X'. Usare elenco_condomini."), /elenco_condomini/);
+  const amb = gest.erroreLeggibile("'Pirandello' è ambiguo, specificare meglio. Possibili: Via Luigi Pirandello 2 (id 1507); Via Luigi Pirandello 9 (id 1493)");
+  assert.doesNotMatch(amb, /id \d+/);
+  assert.match(amb, /Pirandello 9/);
+  assert.doesNotMatch(gest.erroreLeggibile("Errore di rete verso Gestendo: timeout"), /Gestendo|rete/);
+});
+
 console.log(`\n${n} test superati`);
