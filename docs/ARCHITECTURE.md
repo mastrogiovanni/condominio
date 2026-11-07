@@ -1,0 +1,226 @@
+# Architecture
+
+The Condominium Assistant answers residents' questions on three channels (Telegram, WhatsApp and a
+web chat PWA) by running the Pi coding agent, locked down to read-only tools, over the documents in
+`documenti/` and, optionally, the CedHouse portal. A separate service saves e-mail drafts to an IMAP
+mailbox.
+
+Each component runs in its own container (`compose.yaml`, one `Dockerfile` target per service) and
+talks to the others **only through NATS JetStream**. Payloads are documented in
+[NATS.md](NATS.md); security layers in [SICUREZZA.md](SICUREZZA.md).
+
+```
+                         Internet (HTTPS, Let's Encrypt)
+                                     │
+                                 ┌───┴────┐
+                                 │traefik │  :80 → :443
+                                 └─┬────┬─┘
+                    Host /         │    │  Host /admin/* (basic auth, prefix stripped)
+                                   ▼    ▼
+ Telegram API ◄──► ┌─────────┐   ┌─────┐   ┌──────────────────────────────┐
+                   │telegram │   │ web │   │ core                         │
+ WhatsApp     ◄──► ├─────────┤   │:8081│   │  core.py ── dashboard :8080  │
+ (Baileys,         │whatsapp │   └──┬──┘   │    │                         │
+  bridge.js)       └────┬────┘      │      │  SessionPool: 1 Pi per chat  │──► postgres (db)
+                        │           │      │    └─ guard.ts, cedhouse.ts ─┼──► cedhouse-mcp ──► CedHouse portal
+                        ▼           ▼      └──────────────┬───────────────┘
+              ┌──────────────────────────────────────────┴─────────┐
+              │ nats (JetStream, file storage, no published ports) │
+              └──────────────────────────┬─────────────────────────┘
+                                         ▼
+                           ┌──────────────────────────┐
+  draft_email.py (CLI) ──► │ email (profile "email")  │──► IMAP server, Drafts folder
+                           └──────────────────────────┘
+```
+
+## Message flow
+
+1. A channel bot receives a user message, decides whether the sender is authorised, and publishes
+   an `Inbound` to `condominio.in.<source>`. It acknowledges the message to its channel (Telegram
+   offset, HTTP 201) only after JetStream confirms the publish.
+2. The core pulls from `condominio.in.*`, checks the database for an earlier result, applies the
+   rate limit and input validation, and sends the prompt to the Pi process for that `chat_id`.
+   While Pi works it emits `typing` and, after `WAIT_MESSAGE_DELAY` seconds, `wait` events.
+3. The core filters the output, saves the reply in PostgreSQL (this marks the message as processed),
+   publishes an `Outbound` to `condominio.out.<source>`, and only then acks the inbound message.
+4. The bot for that source delivers the reply and acks it, then publishes a delivery receipt that
+   the core writes to the database for the dashboard.
+
+Delivery is at-least-once with idempotent handlers: stable message ids plus JetStream deduplication
+on the publish side, and the `msg_id` unique index in PostgreSQL on the core side. A crash at any
+point causes redelivery, not loss or a second call to Pi.
+
+## Components
+
+### core (`core.py`, target `core`)
+
+| | |
+|---|---|
+| Role | Consumes inbound messages, runs Pi, publishes replies; hosts the admin dashboard |
+| Modules | `core.py`, `pi_harness.py`, `security.py`, `store.py`, `dashboard.py`, `web/`, `harness/`, `mcp/` |
+| Consumes | `condominio.in.*` (durable `core`), `condominio.receipt` |
+| Publishes | `condominio.out.<source>`, `condominio.event.<source>` |
+| Reads | KV bucket `condominio_status` (channel status for the dashboard) |
+| Storage | PostgreSQL table `messages`; volume `pi-agent` (Pi sessions in `/data/pi-agent/sessions/chat-<chat_id>/`); `documenti/` mounted read-only |
+| Secrets | LLM provider keys, CedHouse credentials, `DATABASE_URL` (from `.env`) |
+| Port | 8080 internal; published as `127.0.0.1:${DASHBOARD_PORT:-8088}` and via Traefik at `/admin/` |
+
+Processing per message (`Core.process`): duplicate check → access (decided by the bot) → rate limit
+(first delivery only) → `sanitize_input` → Pi → `OutputFilter` → `store.finish`. Messages that fail
+mid-processing are retried up to `CORE_MAX_ATTEMPTS` (default 5) times, after which the user gets a
+generic error message. `CORE_CONCURRENCY` defaults to `PI_MAX_PROCESSES` (10).
+
+Message statuses in `messages.status`: `processing`, and the final states `answered`, `error`,
+`blocked`, `rate_limited`, `rejected`.
+
+#### Pi harness (`pi_harness.py`, `harness/`)
+
+- One `pi --mode rpc` process per chat (`SessionPool`), JSONL over stdin/stdout, with its own
+  `--session-dir`; idle processes are closed after `PI_IDLE_TIMEOUT` (900 s) and each request has a
+  `PI_TIMEOUT` (300 s) limit.
+- Started with `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`,
+  then only `harness/guard.ts`, `harness/skills/`, `harness/system.md` and, when CedHouse is
+  configured, `harness/cedhouse.ts`.
+- Working directory `documenti/`; environment limited to `PATH`, `HOME`, `LANG`, `TZ`,
+  `PI_ENV_PASSTHROUGH` and the CedHouse variables.
+- Allowed tools: `read` (skills only), `elenca_documenti`, `cerca_documenti`, `leggi_documento`
+  (defined in `guard.ts`, confined to `documenti/`, `.md`/`.txt` only), plus `identifica_condomino` and
+  `portale_*` when CedHouse is enabled.
+
+#### CedHouse MCP server (`mcp/`)
+
+`harness/cedhouse.ts` is a minimal MCP client on stdio that starts `cedhouse-mcp`. After the resident
+identifies themselves (`identifica_condomino`), the server is pinned to that person and condominium
+for the whole chat: the `soggetto`, `destinatario` and `condominio` parameters are hidden from the model.
+Tools exposed to the model, prefixed `portale_`: `rate_da_pagare`, `versamenti`,
+`ultima_detrazione_fiscale`, `regolamento_condominio`, `elenca_cartelle_documenti`, `elenca_documenti`,
+`cerca_documenti`, `scarica_documento`, `elenca_gestioni`, `spese_gestione`, `preventivo_consuntivo`,
+`elenco_fatture`, `fornitori_condominio`. Portal API notes are in `mcp/docs/API_CEDHOUSE.md`.
+
+### telegram (`bot_telegram.py`, target `telegram`)
+
+| | |
+|---|---|
+| Role | Long-polls Telegram (`getUpdates`), queues text messages, delivers replies |
+| Consumes | `condominio.out.telegram` (durable `bot-telegram`), `condominio.event.telegram` |
+| Publishes | `condominio.in.telegram`, `condominio.receipt`, KV `telegram` |
+| Config | `BOT_API_KEY` (or `TELEGRAM_BOT_TOKEN`), `ALLOWED_USER_IDS`, `ALLOWED_CHAT_IDS`, `TELEGRAM_ENABLED` |
+
+The update offset advances only after JetStream has stored the message, so Telegram re-sends anything
+that was not queued. Commands (`/…`) and non-text messages are ignored. Users who are not on the
+allowlist receive a "reserved for residents" message (`notify_blocked=true`). Replies are split into
+4096-character chunks. `Forbidden`/`BadRequest` errors are permanent: the reply is dropped and the
+receipt carries the error.
+
+### whatsapp (`bot_whatsapp.py`, `whatsapp.py`, `whatsapp-bridge/bridge.js`, target `whatsapp`)
+
+| | |
+|---|---|
+| Role | Runs the Baileys bridge as a subprocess, queues private text messages, delivers replies |
+| Consumes | `condominio.out.whatsapp` (durable `bot-whatsapp`, concurrency 1), `condominio.event.whatsapp` (only `wait`) |
+| Publishes | `condominio.in.whatsapp`, `condominio.receipt`, KV `whatsapp` (includes the pairing QR) |
+| Storage | volume `whatsapp-auth` (Baileys credentials) |
+| Config | `WHATSAPP_ALLOWED_SENDERS` (empty = nobody), `WHATSAPP_REPLY_DELAY_MS` (1500), `WHATSAPP_ENABLED` |
+
+The bridge speaks JSONL with `whatsapp.py`:
+
+| Direction | Line |
+|---|---|
+| bridge → Python | `{"type":"status","state":"connecting\|qr\|open","qr":<data URL\|null>,"me":<number\|null>}` |
+| bridge → Python | `{"type":"message","id","jid","sender","name","text"}` |
+| bridge → Python | `{"type":"send_result","id","ok","error"}` |
+| Python → bridge | `{"type":"send","id","jid","text"}` |
+
+Only text in private chats from other people is forwarded; groups, broadcasts, newsletters and status
+updates are dropped in the bridge. Messages from senders who are not allowed are queued with
+`text=null` and get no reply. Reply delivery is paused (`ready()` is false) while WhatsApp is not
+connected; `**bold**` becomes `*bold*`.
+
+### web (`bot_web.py`, `webchat.py`, `webchat/`, target `web`)
+
+| | |
+|---|---|
+| Role | Serves the resident chat PWA and its API, queues messages, pushes replies via Server-Sent Events |
+| Consumes | `condominio.out.web` (durable `bot-web`), `condominio.event.web` |
+| Publishes | `condominio.in.web`, `condominio.receipt`, KV `web` |
+| Storage | volume `webchat-data`: one `web-<hash>.jsonl` history per chat, plus the cookie signing `secret` |
+| Config | `WEBCHAT_ACCESS_CODE`, `WEBCHAT_SECRET`, `WEBCHAT_TRUST_PROXY`, `WEBCHAT_ENABLED` |
+| Port | 8081, routed by Traefik for `Host(PUBLIC_HOST)` |
+
+Identity is an HMAC-signed cookie `condominio_chat` (`HttpOnly`, `SameSite=Strict`, 1 year).
+`chat_id = "web-" + sha256(token)[:24]`; the token itself never leaves the browser.
+
+### email (`bot_email.py`, `mail_drafts.py`, `draft_email.py`, target `email`, profile `email`)
+
+| | |
+|---|---|
+| Role | Saves e-mail drafts to the IMAP Drafts folder; never sends mail |
+| Consumes | `condominio.email.draft` (durable `email`, concurrency 1) |
+| Publishes | `condominio.email_result` |
+| Secrets | `email.toml` mounted as the Docker secret `email_config` (only this container) |
+
+Each draft gets a stable `Message-ID` derived from the request id and an `X-Condominio-Draft-Id`
+header; before appending, the service searches the folder for that `Message-ID`, so a redelivered
+request does not create a second draft. Failed attempts are retried with backoff up to
+`EMAIL_MAX_ATTEMPTS` (50, about 4 hours). Requests are submitted with the CLI:
+
+```
+docker compose exec email /app/.venv/bin/python draft_email.py --to a@example.com --subject "…" --body "…" [--wait 30]
+```
+
+### Infrastructure
+
+| Service | Image | Notes |
+|---|---|---|
+| `nats` | `nats:2.11-alpine` | `-js -sd /data`, volume `nats-data`, monitoring on 8222 (healthcheck only), no published ports |
+| `db` | `postgres:17-alpine` | volume `db-data`, reachable only from the core |
+| `traefik` | `traefik:v3.3` | ports 80/443, HTTP→HTTPS redirect, ACME HTTP challenge, routes by Docker labels |
+
+All application containers run as `node`, with `cap_drop: ALL` and `no-new-privileges`. Bots receive
+only their own channel's variables. For local development without Docker:
+`docker compose up -d nats db`, then `./run.sh core|telegram|whatsapp|web|email`.
+
+## HTTP endpoints
+
+### Resident web chat (`web`, port 8081, public at `https://${PUBLIC_HOST}/`)
+
+All `/api/*` calls except `/api/session` and `/api/login` need a valid cookie (otherwise `401`).
+`POST` bodies must be `application/json` (otherwise `415`); the maximum request size is 64 KiB.
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| GET | `/api/session` | – | `{"authorized": bool, "needs_code": bool}`; sets or renews the cookie when no access code is configured or the cookie is valid |
+| POST | `/api/login` | `{"code": "…"}` | `{"authorized": true}` and the cookie; `403` for a wrong code, `429` after 10 failures per IP in 10 min |
+| GET | `/api/messages` | – | `{"messages": [Message…] (last 300), "typing": bool}` |
+| POST | `/api/messages` | `{"text": "…"}` (≤ 4000 chars) | `201` with the stored `Message`; `400` empty, `413` too long, `503` when NATS did not accept it |
+| GET | `/api/events` | `Last-Event-ID` header or `?after=<id>` | `text/event-stream`: missed `message` events, then `typing`, then live events; `: ping` every 20 s; `429` above 5 streams per chat |
+| GET | `/`, `/app.js`, `/style.css`, `/sw.js`, `/manifest.webmanifest`, `/icon.svg`, `/icon-192.png`, `/icon-512.png` | – | Static PWA files (fixed list) |
+
+`Message` = `{"id": int, "from": "user"|"bot", "text": str, "ts": ISO-8601, "msg_id"?: str (user), "reply_to"?: str (bot reply: inbound id)}`.
+SSE events: `event: message` (data = `Message`, `id:` = message id) and `event: typing` (`{"typing": bool}`).
+All responses carry a strict CSP, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+
+### Admin dashboard (`core`, port 8080; local `http://127.0.0.1:8088/`, public `https://${PUBLIC_HOST}/admin/` behind basic auth)
+
+Read-only; every JSON response has `Cache-Control: no-store`.
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/` | `web/index.html`: channel status, WhatsApp QR, latest messages |
+| GET | `/api/status` | `{"state", "qr", "me", "allowlist_configured"` (WhatsApp)`, "telegram": {"state","username"}, "web": {"state"}, "database": bool}`; a channel whose KV entry has expired reports `"disabled"` |
+| GET | `/api/messages` | Last 200 rows of the `messages` table (all columns) |
+| GET | `/sessioni` | `web/sessions.html`: Pi session inspector |
+| GET | `/api/sessions` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost"}]`, newest first |
+| GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries]}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
+
+## Persistent state
+
+| Where | What |
+|---|---|
+| `nats-data` | JetStream streams `CONDOMINIO_IN`, `CONDOMINIO_OUT`, `CONDOMINIO_EMAIL` and consumer state |
+| `db-data` | `messages` table: the dedup registry (`msg_id` unique) and the history shown in the dashboard |
+| `pi-agent` | Pi configuration and per-chat sessions, CedHouse identity per chat |
+| `whatsapp-auth` | Baileys session (deleted automatically when the device is unlinked from the phone) |
+| `webchat-data` | Web chat histories and the cookie signing secret |
+| `traefik-certs` | `acme.json` |
+| `documenti/` (bind, read-only) | Knowledge base: `avvisi/`, `regolamento/`, `spese-e-scadenze/`, `verbali-assemblee/` |

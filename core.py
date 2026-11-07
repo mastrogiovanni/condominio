@@ -41,7 +41,7 @@ MAX_STORED_TEXT = 4000        # i messaggi rifiutati perché troppo lunghi posso
 CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
 
 # --- Messaggi all'utente -------------------------------------------------------
-WAIT_MESSAGE_DELAY = float(os.getenv("WAIT_MESSAGE_DELAY", "2"))
+WAIT_MESSAGE_DELAY = float(os.getenv("WAIT_MESSAGE_DELAY", "300"))  # 5 minuti
 WAIT_MESSAGE = os.getenv(
     "WAIT_MESSAGE",
     "Grazie per la tua domanda! Ci stiamo lavorando, ti rispondiamo tra pochi istanti. ⏳",

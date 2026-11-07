@@ -134,6 +134,6 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `MAX_MESSAGE_CHARS` | 1000 | Lunghezza massima del messaggio |
 | `PI_TIMEOUT` | 300 | Secondi massimi per una risposta |
 | `PI_IDLE_TIMEOUT` / `PI_MAX_PROCESSES` | 900 / 10 | Gestione dei processi Pi |
-| `WAIT_MESSAGE` / `WAIT_MESSAGE_DELAY` | — / 2 | Messaggio di attesa |
+| `WAIT_MESSAGE` / `WAIT_MESSAGE_DELAY` | — / 300 | Messaggio di attesa, inviato solo se la risposta non è arrivata entro WAIT_MESSAGE_DELAY secondi |
 | `LOG_LEVEL` / `LOG_FILE` | INFO / — | Log |
 | `CONDOMINIO_DOCS_DIR` | `documenti/` | Cartella dei documenti |

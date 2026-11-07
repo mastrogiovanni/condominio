@@ -100,6 +100,9 @@ Guida rapida alle domande tipiche:
 - "Cosa dice il regolamento su ...?"   -> regolamento_condominio (con parametro cerca)
 - Circolari, verbali, convocazioni     -> cerca_documenti / elenca_documenti, poi scarica_documento
 - Bilanci e spese                      -> spese_gestione, preventivo_consuntivo, elenco_fatture
+- "A che IBAN devo pagare?"           -> rate_da_pagare / info_portale (conti_per_il_pagamento)
+Per spiegare come pagare (risposta o bozza di e-mail) indicare SEMPRE sia l'intestazione del conto
+sia l'IBAN, copiati esattamente: per fare un bonifico servono entrambi.
 Gli importi sono in euro. Le date sono in formato ISO (AAAA-MM-GG).
 Se l'utenza ha più condomini, indicare il parametro `condominio` (vedi info_portale).
 """
@@ -274,8 +277,10 @@ async def _save_and_describe(
 
 @mcp.tool(annotations=READ_ONLY)
 async def info_portale(condominio: CondominioArg = None) -> dict:
-    """Utente collegato, condomini disponibili, condominio selezionato, codice fiscale e IBAN
-    del conto condominiale (utile per "a che IBAN devo pagare?")."""
+    """Utente collegato, condomini disponibili, condominio selezionato, codice fiscale e conto
+    condominiale (utile per "a che IBAN devo pagare?"). `conti_per_il_pagamento` riporta IBAN e
+    intestazione del conto: per indicare come pagare (in chat o in una e-mail) riportali sempre entrambi.
+    Il campo `intestazione` è il destinatario della dashboard (l'utente), non l'intestatario del conto."""
     c = client()
     try:
         async with c.lock:
@@ -284,6 +289,12 @@ async def info_portale(condominio: CondominioArg = None) -> dict:
     except Exception as e:
         raise _err(e) from e
     w = dict(w)
+    sel = w.get("condominio_selezionato")
+    nome = sel["nome"] if sel else ""
+    # Per un bonifico servono IBAN e intestatario insieme: si restituiscono in coppia.
+    w["conti_per_il_pagamento"] = [
+        {"intestazione_conto": P.intestazione_condominio(nome), "iban": iban} for iban in w["iban"]
+    ]
     w["modalita"] = (
         f"solo dati personali di {SOGGETTO_BLOCCATO}" if SOGGETTO_BLOCCATO
         else "solo dati personali" if SOLO_PERSONALI else "completa"
@@ -335,8 +346,10 @@ async def rate_da_pagare(
     includi_dettaglio: Annotated[bool, Field(description="Includere tutte le rate per gestione (anche saldate)")] = False,
 ) -> dict:
     """Risponde a "Quali rate devo pagare?": rate scadute non pagate, prossime rate in scadenza,
-    totale da pagare e IBAN del conto su cui versare. Con includi_dettaglio=true restituisce
-    anche lo storico completo delle rate per gestione con importo, versato, residuo e stato."""
+    totale da pagare e conto su cui versare. `conti_per_il_pagamento` riporta per ogni conto
+    intestazione_conto e IBAN: quando si spiega come pagare (in chat o in una e-mail) vanno indicati
+    sempre entrambi, perché per il bonifico servono tutti e due. Con includi_dettaglio=true
+    restituisce anche lo storico completo delle rate per gestione con importo, versato, residuo e stato."""
     c = client()
     try:
         async with c.lock:
@@ -358,7 +371,19 @@ async def rate_da_pagare(
         )
         return out
     out.update(P.summarize_rate(parsed))
-    out["conti_per_il_pagamento"] = sorted({g["conto"] for g in parsed["gestioni"] if g["conto"]})
+    conti: dict[str, dict] = {}
+    for g in parsed["gestioni"]:
+        if not g["conto"]:
+            continue
+        conto = P.parse_conto(g["conto"], cond["nome"]) or {
+            "intestazione_conto": P.intestazione_condominio(cond["nome"]),
+            "iban": None,  # IBAN non riconosciuto: resta la descrizione originale
+            "banca": None,
+            "descrizione": g["conto"],
+        }
+        key = conto["iban"] or conto["descrizione"]
+        conti.setdefault(key, {**conto, "gestioni": []})["gestioni"].append(g["gestione"])
+    out["conti_per_il_pagamento"] = sorted(conti.values(), key=lambda c: c["iban"] or c["descrizione"])
     if includi_dettaglio:
         out["gestioni"] = [
             {**g, "rate": [{k: v for k, v in r.items() if k != "versamenti"} for r in g["rate"]]}

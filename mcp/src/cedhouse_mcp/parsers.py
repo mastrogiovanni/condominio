@@ -156,6 +156,39 @@ def card_title_period(markup: str) -> str:
 # welcome.php
 # ---------------------------------------------------------------------------
 
+_IBAN_RE = re.compile(r"(IT\s?\d{2}\s?[A-Z](?:\s?\d){10}(?:\s?[0-9A-Z]){12})")
+
+
+def intestazione_condominio(nome: str) -> str:
+    """Intestatario del conto condominiale: il condominio stesso (art. 1129 c.c.).
+
+    Il portale non mostra l'intestatario accanto all'IBAN: si ricava dal nome del condominio
+    ('Via Roma 1' -> 'Condominio Via Roma 1'), senza duplicare il prefisso se c'è già.
+    """
+    nome = clean(nome)
+    if not nome or re.match(r"(?i)cond(ominio|\.)\s", nome):
+        return nome
+    return f"Condominio {nome}"
+
+
+def parse_conto(testo: str, condominio: str) -> dict | None:
+    """'C/C BANCA - IT 00 X ...' -> {'intestazione_conto', 'iban', 'banca', 'descrizione'}.
+
+    Sempre IBAN e intestatario insieme: per fare un bonifico servono entrambi.
+    """
+    testo = clean(testo)
+    m = _IBAN_RE.search(testo)
+    if not m:
+        return None
+    banca = clean(re.sub(r"^C/?C\b", "", testo[: m.start()]).strip(" -:"))
+    return {
+        "intestazione_conto": intestazione_condominio(condominio),
+        "iban": re.sub(r"\s+", " ", m.group(1)),
+        "banca": banca or None,
+        "descrizione": testo,
+    }
+
+
 def parse_welcome(markup: str) -> dict:
     s = soup(markup)
     condomini = select_options(markup, "thiscond")
@@ -166,7 +199,7 @@ def parse_welcome(markup: str) -> dict:
     if m:
         destinatario = m.group(1)
     conti = []
-    for m in re.finditer(r"(IT\s?\d{2}\s?[A-Z](?:\s?\d){10}(?:\s?[0-9A-Z]){12})", text):
+    for m in _IBAN_RE.finditer(text):
         conti.append(re.sub(r"\s+", " ", m.group(1)))
     cf = re.search(r"C\.F\.\s*(\w+)", text)
     return {
