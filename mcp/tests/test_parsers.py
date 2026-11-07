@@ -154,3 +154,13 @@ def test_situazione_contabile_and_welcome():
 def test_normalize_name():
     assert P.normalize_name("  Isipse' ") == "isipse"
     assert P.normalize_name("Morosità") == "morosita"
+
+
+def test_parse_conto_has_iban_and_holder():
+    c = P.parse_conto("C/C BANCA - IT 00 X 00000 00000 000000000000", "Via Roma 1")
+    assert c["intestazione_conto"] == "Condominio Via Roma 1"
+    assert c["iban"] == "IT 00 X 00000 00000 000000000000"
+    assert c["banca"] == "BANCA"
+    assert P.parse_conto("C/C BANCA", "Via Roma 1") is None
+    assert P.intestazione_condominio("Condominio Via Roma 1") == "Condominio Via Roma 1"
+    assert P.intestazione_condominio("Cond. Via Roma 1") == "Cond. Via Roma 1"

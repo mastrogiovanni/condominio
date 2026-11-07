@@ -12,7 +12,7 @@ Il server serve a rispondere a domande come queste:
 | *Quali versamenti vi risultano?* | `versamenti` |
 | *Mi può spedire l'ultima detrazione fiscale?* | `ultima_detrazione_fiscale` (scarica il PDF) |
 | *Cosa dice il regolamento di condominio su…?* | `regolamento_condominio` |
-| *A che IBAN devo pagare?* | `info_portale`, `rate_da_pagare` (campo `conti_per_il_pagamento`) |
+| *A che IBAN devo pagare?* | `info_portale`, `rate_da_pagare` (campo `conti_per_il_pagamento`: intestazione del conto e IBAN, sempre in coppia) |
 | *Mi mandate l'estratto delle mie rate?* | `estratto_rate_pdf` |
 | *C'è una circolare sul riscaldamento? Quando è l'assemblea?* | `cerca_documenti`, `scarica_documento` |
 | *Quanto si è speso per le pulizie nel 2025?* | `spese_gestione`, `preventivo_consuntivo`, `elenco_fatture` |

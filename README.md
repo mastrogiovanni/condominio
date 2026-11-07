@@ -224,4 +224,5 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `harness/` | Prompt, skill, guardia di Pi e collegamento al portale (`cedhouse.ts`) |
 | `mcp/` | Server MCP del portale CedHouse |
 
+Architettura ed endpoint: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Messaggi NATS: [docs/NATS.md](docs/NATS.md).
 Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Test: `./tests/run.sh`.

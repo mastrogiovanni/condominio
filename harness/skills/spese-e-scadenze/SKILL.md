@@ -14,6 +14,10 @@ del condominio, non la situazione dei singoli condomini.
    Confronta con la data di oggi e indica la **prossima** scadenza (e le successive se richiesto).
 2. Modalità di pagamento → riporta **esattamente** ciò che è scritto (intestatario, IBAN, causale).
    Non correggere né completare un IBAN: copialo carattere per carattere.
+   Indica **sempre insieme intestatario del conto e IBAN**, anche quando il testo diventa una
+   e-mail: per fare un bonifico servono entrambi. Dal portale li trovi in `conti_per_il_pagamento`
+   (`intestazione_conto` e `iban`). Se uno dei due manca, non ometterlo in silenzio: dillo e
+   rimanda all'amministratore per conferma.
 3. Bilanci → riporta le voci richieste con l'importo e l'anno; per domande ampie riassumi le 3-4 voci principali.
 4. Cita: "(Fonte: piano rate 2026)" o "(Fonte: bilancio preventivo 2026)".
 
@@ -24,6 +28,7 @@ del condominio, non la situazione dei singoli condomini.
 - **Non dire se qualcuno è in regola** con i pagamenti, nemmeno il condomino stesso: non hai questi dati.
 - Non dare consulenze fiscali (detrazioni, bonus): rimanda all'amministratore o a un commercialista.
 - Non inventare penali o interessi di mora se non sono scritti.
+- Non dare l'IBAN senza l'intestatario del conto, né l'intestatario senza l'IBAN.
 
 ## Esempi
 
