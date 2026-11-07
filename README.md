@@ -138,6 +138,26 @@ docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.j
 (il codice compare nei log e nell'interfaccia web). `CEDHOUSE_ENABLED=false` spegne
 il portale.
 
+## Segnalazione guasti alla ditta di manutenzione (Gestendo)
+
+Con `GESTENDO_ENABLED=true` e `GESTENDO_USERNAME` / `GESTENDO_PASSWORD` in `.env`, il condomino può
+segnalare un guasto dalla chat: il bot crea un **intervento reale** sul gestionale della ditta
+(Gestendo) tramite il server MCP in [`mcp/`](mcp/README.md), collegato a Pi dall'estensione
+`harness/gestendo.ts`. Spento di default.
+
+- Si segnalano **solo**: piccola muratura, idraulica, elettricità, cancelli, citofoni, infiltrazioni,
+  piccola manutenzione. Per ogni altro problema il bot indica di contattare l'amministratore al
+  cellulare o per e-mail, con i recapiti di `documenti/contatti.md`.
+- Il condomino indica condominio, punto del guasto, nome e cognome, abitazione (scala e interno) e
+  telefono. La descrizione del danno la scrive il bot; nome, abitazione e telefono finiscono nel testo
+  dell'intervento e come referente.
+- Prima dell'invio il bot mostra un riepilogo e crea l'intervento solo dopo la conferma. Se esiste già
+  un intervento aperto uguale, riferisce quello.
+- "A che punto è?": il bot riporta lo stato dei guasti segnalati da quella chat.
+- Al massimo `GESTENDO_MAX_SEGNALAZIONI_GIORNO` segnalazioni al giorno per chat (default 3).
+
+Le segnalazioni della chat sono nel volume `pi-agent`, in `sessions/chat-<id>/segnalazioni-gestendo.json`.
+
 ## Bozze di e-mail (IMAP Aruba)
 
 Il servizio `email` (`bot_email.py`) preleva le richieste dalla coda `condominio.email.draft` (stream
@@ -222,7 +242,7 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `security.py` | Accessi, limiti, validazione, filtro dell'output |
 | `store.py` | Archivio dei messaggi su PostgreSQL |
 | `dashboard.py`, `web/` | Interfaccia web di amministrazione (nel core) |
-| `harness/` | Prompt, skill, guardia di Pi e collegamento al portale (`cedhouse.ts`) |
+| `harness/` | Prompt, skill, guardia di Pi, collegamento al portale (`cedhouse.ts`) e alle segnalazioni guasti (`gestendo.ts`) |
 | `mcp/` | Server MCP del portale CedHouse e del gestionale interventi Gestendo (con il comando `gestendo`) |
 
 Architettura ed endpoint: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Messaggi NATS: [docs/NATS.md](docs/NATS.md).

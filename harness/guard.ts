@@ -23,6 +23,7 @@ import { Type } from "typebox";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PORTALE_TOOLS } from "./cedhouse.ts";
+import { GESTENDO_TOOLS } from "./gestendo.ts";
 
 const DOCS_DIR = fs.realpathSync(process.env.CONDOMINIO_DOCS_DIR ?? "documenti");
 const SKILLS_DIR = fs.realpathSync(process.env.CONDOMINIO_SKILLS_DIR ?? "harness/skills");
@@ -34,8 +35,10 @@ const MAX_RESULT_CHARS = 30_000;
 const MAX_SEARCH_HITS = 40;
 
 /** Strumenti che il modello può usare. Tutto il resto viene bloccato.
- *  Quelli del portale (harness/cedhouse.ts) esistono solo se il bot carica quell'estensione. */
-export const ALLOWED_TOOLS = new Set(["read", "elenca_documenti", "cerca_documenti", "leggi_documento", ...PORTALE_TOOLS]);
+ *  Quelli del portale (harness/cedhouse.ts) e delle segnalazioni guasti (harness/gestendo.ts)
+ *  esistono solo se il bot carica quelle estensioni. */
+export const ALLOWED_TOOLS = new Set(["read", "elenca_documenti", "cerca_documenti", "leggi_documento",
+  ...PORTALE_TOOLS, ...GESTENDO_TOOLS]);
 
 // ---------------------------------------------------------------------------
 // Utilità di confinamento

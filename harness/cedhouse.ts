@@ -68,12 +68,13 @@ export class McpClient {
   private exited: Error | null = null;
   private stderrTail: string[] = [];
 
-  constructor(command: string, env: Record<string, string>) {
+  /** `label` compare nei log del bot davanti alle righe di stderr del server (es. "[gestendo-mcp]"). */
+  constructor(command: string, env: Record<string, string>, private label = "cedhouse-mcp") {
     this.proc = spawn(command, ["stdio"], { env, stdio: ["pipe", "pipe", "pipe"] });
     readline.createInterface({ input: this.proc.stdout }).on("line", (line) => this.onLine(line));
     readline.createInterface({ input: this.proc.stderr }).on("line", (line) => {
       this.stderrTail = [...this.stderrTail.slice(-19), line];
-      process.stderr.write(`[cedhouse-mcp] ${line}\n`); // finisce nei log del bot (PI STDERR)
+      process.stderr.write(`[${this.label}] ${line}\n`); // finisce nei log del bot (PI STDERR)
     });
     const fail = (err: Error) => {
       this.exited ??= err;
@@ -105,7 +106,7 @@ export class McpClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`il portale non ha risposto entro ${timeoutMs / 1000} s`));
+        reject(new Error(`il servizio esterno non ha risposto entro ${timeoutMs / 1000} s`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.write({ jsonrpc: "2.0", id, method, params });

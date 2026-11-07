@@ -26,11 +26,12 @@ FROM base AS core
 # Stessa versione di Pi con cui l'harness è stato provato
 ARG PI_VERSION=1.4.0
 RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
-# Server MCP del portale CedHouse: Pi lo avvia (harness/cedhouse.ts) come /app/mcp/.venv/bin/cedhouse-mcp
+# Server MCP del portale CedHouse e di Gestendo: Pi li avvia (harness/cedhouse.ts, harness/gestendo.ts)
+# come /app/mcp/.venv/bin/cedhouse-mcp e /app/mcp/.venv/bin/gestendo-mcp
 COPY mcp/pyproject.toml mcp/uv.lock mcp/README.md mcp/
 RUN cd mcp && uv sync --frozen --no-dev --no-install-project --python 3.12
 COPY mcp/src mcp/src
-RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/python -c "import cedhouse_mcp.server"
+RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/python -c "import cedhouse_mcp.server, gestendo_mcp.server"
 COPY core.py pi_harness.py store.py dashboard.py ./
 COPY web web
 COPY harness harness
@@ -38,7 +39,8 @@ COPY harness harness
 RUN mkdir -p documenti /data/pi-agent && chown -R node:node /data
 ENV PI_CODING_AGENT_DIR=/data/pi-agent \
     DASHBOARD_PORT=8080 \
-    CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp
+    CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp \
+    GESTENDO_MCP_COMMAND=/app/mcp/.venv/bin/gestendo-mcp
 USER node
 EXPOSE 8080
 CMD ["/app/.venv/bin/python", "core.py"]

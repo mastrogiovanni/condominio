@@ -20,7 +20,7 @@ Telegram/WhatsApp/web ──► bot_*.py ──► coda ──► core.py + secu
 
 Strato 0, `compose.yaml`: ogni bot ha il suo container e riceve **solo** le variabili del proprio
 canale (token Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali
-CedHouse e password del database arrivano solo al core; il database è raggiungibile solo dal core.
+CedHouse e Gestendo e password del database arrivano solo al core; il database è raggiungibile solo dal core.
 Le credenziali IMAP (`email.toml`) arrivano solo al container `email`, come secret in sola
 lettura; il servizio crea bozze e non invia posta. NATS non ha porte pubblicate. Il core non si fida di ciò che arriva dalla coda: messaggi malformati
 o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono scartati.
@@ -75,6 +75,12 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
   10 tentativi errati per IP lo protegge dai tentativi a raffica, ma non da chi lo riceve da un condomino.
   Il limite di frequenza vale per cookie: cancellando i cookie se ne ottiene uno nuovo. Il codice è condiviso tra tutti i condomini, non identifica la persona: per il
   portale CedHouse vale lo stesso avvertimento del README.
+- **Le segnalazioni guasti creano interventi reali** presso la ditta di manutenzione
+  (`GESTENDO_ENABLED=true`). Nome e telefono di chi segnala sono dichiarati in chat e non verificati:
+  chiunque possa scrivere al bot può inviare segnalazioni, al massimo `GESTENDO_MAX_SEGNALAZIONI_GIORNO`
+  al giorno per chat, ciascuna dopo un riepilogo confermato. Al modello arrivano solo `segnala_guasto` e
+  `stato_segnalazioni` (le segnalazioni della sua chat): ricerca e dettaglio degli interventi, che
+  contengono nomi e telefoni di altri, non sono esposti.
 - **Chi ha il cookie ha la conversazione**: chi usa lo stesso browser (o ne copia il cookie) vede la
   chat e, se il condomino si è identificato, i suoi dati del portale. Il segreto che firma i cookie è in
   `pi-agent/webchat/secret` (o `WEBCHAT_SECRET`).

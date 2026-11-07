@@ -11,7 +11,7 @@ cp tests/guard.test.mjs "$PIDIR/.guard.test.mjs"
 trap 'rm -f "$PIDIR/.guard.test.mjs"' EXIT
 PIDIR="$PIDIR" PROJECT_DIR="$PWD" CONDOMINIO_DOCS_DIR="$PWD/documenti" \
   CONDOMINIO_SKILLS_DIR="$PWD/harness/skills" node "$PIDIR/.guard.test.mjs"
-echo; echo "== Server MCP CedHouse (parser)"
+echo; echo "== Server MCP CedHouse e Gestendo (parser)"
 (cd mcp && uv run pytest -q)
 echo; echo "== Controlli lato core e bot"
 BOT_API_KEY=test uv run python -m unittest tests.test_security tests.test_pipeline tests.test_dashboard tests.test_webchat tests.test_email -v

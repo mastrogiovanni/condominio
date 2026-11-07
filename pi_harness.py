@@ -49,9 +49,21 @@ CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
     "elenca_gestioni", "spese_gestione", "preventivo_consuntivo", "elenco_fatture", "fornitori_condominio",
 )]
 
+# --- Segnalazione guasti su Gestendo (server MCP in mcp/, collegato da harness/gestendo.ts) ---
+# Spento di default: crea interventi reali presso la ditta di manutenzione.
+GESTENDO_ENABLED = env_flag("GESTENDO_ENABLED", default=False) and bool(
+    os.getenv("GESTENDO_USERNAME") and os.getenv("GESTENDO_PASSWORD")
+)
+GESTENDO_MCP_COMMAND = os.getenv("GESTENDO_MCP_COMMAND") or os.path.join(PROJECT_DIR, "mcp", ".venv", "bin", "gestendo-mcp")
+GESTENDO_ENV = ("GESTENDO_USERNAME", "GESTENDO_PASSWORD", "GESTENDO_BASE_URL", "GESTENDO_AMMINISTRATORE",
+                "GESTENDO_LOG_LEVEL", "GESTENDO_MAX_SEGNALAZIONI_GIORNO")
+# Strumenti registrati da harness/gestendo.ts (stessi nomi di GESTENDO_TOOLS)
+GESTENDO_TOOLS = ["segnala_guasto", "stato_segnalazioni"]
+
 # Unici strumenti che Pi può usare (vedi harness/guard.ts)
 PI_TOOLS = ",".join(["read", "elenca_documenti", "cerca_documenti", "leggi_documento"]
-                    + (CEDHOUSE_TOOLS if CEDHOUSE_ENABLED else []))
+                    + (CEDHOUSE_TOOLS if CEDHOUSE_ENABLED else [])
+                    + (GESTENDO_TOOLS if GESTENDO_ENABLED else []))
 
 def _text_of(message: dict) -> str:
     """Estrae il testo da un AssistantMessage di Pi."""
@@ -93,8 +105,12 @@ def _pi_env(session_dir: str | None = None) -> dict:
     if CEDHOUSE_ENABLED:
         env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
         env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
-        if session_dir:
-            env["CONDOMINIO_SESSION_DIR"] = session_dir  # qui l'estensione salva l'identità del condomino
+    if GESTENDO_ENABLED:
+        env.update({k: os.environ[k] for k in GESTENDO_ENV if k in os.environ})
+        env["GESTENDO_MCP_COMMAND"] = GESTENDO_MCP_COMMAND
+    if session_dir and (CEDHOUSE_ENABLED or GESTENDO_ENABLED):
+        # qui le estensioni salvano l'identità del condomino e le segnalazioni della chat
+        env["CONDOMINIO_SESSION_DIR"] = session_dir
     return env
 
 
@@ -122,6 +138,7 @@ class PiSession:
             # Solo le risorse che indichiamo esplicitamente
             "--no-extensions", "-e", os.path.join(HARNESS_DIR, "guard.ts"),
             *(["-e", os.path.join(HARNESS_DIR, "cedhouse.ts")] if CEDHOUSE_ENABLED else []),
+            *(["-e", os.path.join(HARNESS_DIR, "gestendo.ts")] if GESTENDO_ENABLED else []),
             "--no-skills", "--skill", os.path.join(HARNESS_DIR, "skills"),
             "--no-prompt-templates", "--no-themes", "--no-context-files",
             # Niente bash/edit/write/...: solo gli strumenti di sola lettura del condominio

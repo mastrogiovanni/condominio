@@ -79,13 +79,13 @@ Message statuses in `messages.status`: `processing`, and the final states `answe
   `--session-dir`; idle processes are closed after `PI_IDLE_TIMEOUT` (900 s) and each request has a
   `PI_TIMEOUT` (300 s) limit.
 - Started with `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`,
-  then only `harness/guard.ts`, `harness/skills/`, `harness/system.md` and, when CedHouse is
-  configured, `harness/cedhouse.ts`.
+  then only `harness/guard.ts`, `harness/skills/`, `harness/system.md` and, when configured,
+  `harness/cedhouse.ts` (CedHouse) and `harness/gestendo.ts` (fault reports).
 - Working directory `documenti/`; environment limited to `PATH`, `HOME`, `LANG`, `TZ`,
-  `PI_ENV_PASSTHROUGH` and the CedHouse variables.
+  `PI_ENV_PASSTHROUGH` and the CedHouse and Gestendo variables.
 - Allowed tools: `read` (skills only), `elenca_documenti`, `cerca_documenti`, `leggi_documento`
   (defined in `guard.ts`, confined to `documenti/`, `.md`/`.txt` only), plus `identifica_condomino` and
-  `portale_*` when CedHouse is enabled.
+  `portale_*` when CedHouse is enabled, `segnala_guasto` and `stato_segnalazioni` when Gestendo is enabled.
 
 #### CedHouse MCP server (`mcp/`)
 
@@ -96,6 +96,24 @@ Tools exposed to the model, prefixed `portale_`: `rate_da_pagare`, `versamenti`,
 `ultima_detrazione_fiscale`, `regolamento_condominio`, `elenca_cartelle_documenti`, `elenca_documenti`,
 `cerca_documenti`, `scarica_documento`, `elenca_gestioni`, `spese_gestione`, `preventivo_consuntivo`,
 `elenco_fatture`, `fornitori_condominio`. Portal API notes are in `mcp/docs/API_CEDHOUSE.md`.
+
+#### Gestendo MCP server (`mcp/`): fault reports
+
+`harness/gestendo.ts` reuses the same MCP client to start `gestendo-mcp` (`GESTENDO_ENABLED=true`, off
+by default). It exposes only two tools to the model:
+
+- `segnala_guasto` creates a real intervention at the maintenance company, only for the typologies
+  piccola muratura, idraulica, elettricità, cancelli, citofoni, infiltrazioni, piccola manutenzione
+  (anything else: the resident is told to contact the administrator). The model writes the damage
+  description; the resident's name, flat (scala/interno) and phone go into the text and the
+  `referente` field. A first call returns a summary; the creation call is accepted only with the
+  same data as a summary shown in this conversation. Limit: `GESTENDO_MAX_SEGNALAZIONI_GIORNO`
+  (default 3) per chat per day.
+- `stato_segnalazioni` returns the status of the interventions reported by this chat (saved in
+  `segnalazioni-gestendo.json` in the chat's session directory).
+
+Search, details, technicians and change tracking are not exposed: intervention texts contain names
+and phone numbers of other people. Portal notes: `mcp/docs/API_GESTENDO.md`.
 
 ### telegram (`bot_telegram.py`, target `telegram`)
 
@@ -219,7 +237,7 @@ Read-only; every JSON response has `Cache-Control: no-store`.
 |---|---|
 | `nats-data` | JetStream streams `CONDOMINIO_IN`, `CONDOMINIO_OUT`, `CONDOMINIO_EMAIL` and consumer state |
 | `db-data` | `messages` table: the dedup registry (`msg_id` unique) and the history shown in the dashboard |
-| `pi-agent` | Pi configuration and per-chat sessions, CedHouse identity per chat |
+| `pi-agent` | Pi configuration and per-chat sessions, CedHouse identity and Gestendo reports per chat |
 | `whatsapp-auth` | Baileys session (deleted automatically when the device is unlinked from the phone) |
 | `webchat-data` | Web chat histories and the cookie signing secret |
 | `traefik-certs` | `acme.json` |

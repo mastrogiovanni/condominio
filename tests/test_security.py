@@ -67,11 +67,14 @@ class TestSecurity(unittest.TestCase):
             self.assertIn(flag, cmd)
         tools = cmd[cmd.index("--tools") + 1].split(",")
         base = {"read", "elenca_documenti", "cerca_documenti", "leggi_documento"}
+        expected = set(base)
         if bot.CEDHOUSE_ENABLED:
-            self.assertEqual(set(tools), base | set(bot.CEDHOUSE_TOOLS))
+            expected |= set(bot.CEDHOUSE_TOOLS)
             self.assertIn(os.path.join(bot.HARNESS_DIR, "cedhouse.ts"), cmd)
-        else:
-            self.assertEqual(set(tools), base)
+        if bot.GESTENDO_ENABLED:
+            expected |= set(bot.GESTENDO_TOOLS)
+            self.assertIn(os.path.join(bot.HARNESS_DIR, "gestendo.ts"), cmd)
+        self.assertEqual(set(tools), expected)
         # sessioni separate per chat
         self.assertNotEqual(bot.PiSession(1).session_dir, bot.PiSession(2).session_dir)
 
@@ -88,6 +91,27 @@ class TestSecurity(unittest.TestCase):
         self.assertNotIn("CEDHOUSE_SOGGETTO", env)
         with mock.patch.object(bot, "CEDHOUSE_ENABLED", False), mock.patch.dict(os.environ, {"CEDHOUSE_PASSWORD": "p"}):
             self.assertNotIn("CEDHOUSE_PASSWORD", bot._pi_env("/tmp/sessione"))
+
+    def test_gestendo_env(self):
+        import pi_harness as bot
+        with mock.patch.object(bot, "GESTENDO_ENABLED", True), mock.patch.object(bot, "CEDHOUSE_ENABLED", False), \
+             mock.patch.dict(os.environ, {"GESTENDO_USERNAME": "u", "GESTENDO_PASSWORD": "p", "BOT_API_KEY": "t",
+                                          "GESTENDO_SOLA_LETTURA": "true"}):
+            env = bot._pi_env("/tmp/sessione")
+        self.assertEqual(env["GESTENDO_PASSWORD"], "p")  # serve all'estensione per avviare il server MCP
+        self.assertEqual(env["CONDOMINIO_SESSION_DIR"], "/tmp/sessione")  # elenco segnalazioni della chat
+        self.assertNotIn("BOT_API_KEY", env)
+        self.assertNotIn("GESTENDO_SOLA_LETTURA", env)  # lo decide l'estensione
+        with mock.patch.object(bot, "GESTENDO_ENABLED", False), mock.patch.dict(os.environ, {"GESTENDO_PASSWORD": "p"}):
+            self.assertNotIn("GESTENDO_PASSWORD", bot._pi_env("/tmp/sessione"))
+
+    def test_gestendo_disabled_by_default(self):
+        import importlib
+        import pi_harness as bot
+        with mock.patch.dict(os.environ, {"GESTENDO_USERNAME": "u", "GESTENDO_PASSWORD": "p"}):
+            os.environ.pop("GESTENDO_ENABLED", None)
+            self.assertFalse(importlib.reload(bot).GESTENDO_ENABLED)
+        importlib.reload(bot)
 
 
 if __name__ == "__main__":
