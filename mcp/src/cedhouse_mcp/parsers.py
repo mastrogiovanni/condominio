@@ -69,6 +69,18 @@ def parse_date(text: str | None) -> str | None:
         return None
 
 
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+
+def extract_emails(text: str | None) -> list[str]:
+    """Indirizzi e-mail in un testo (es. la colonna Contatti dell'anagrafica), senza doppioni."""
+    out: list[str] = []
+    for e in EMAIL_RE.findall(text or ""):
+        if e.lower() not in (x.lower() for x in out):
+            out.append(e)
+    return out
+
+
 def normalize_name(name: str) -> str:
     """Per confronti tolleranti: minuscolo, senza accenti/punteggiatura."""
     import unicodedata

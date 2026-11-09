@@ -144,7 +144,11 @@ repository), conviene:
 2. avviare **un'istanza per condomino** con `CEDHOUSE_SOGGETTO="Cognome Nome"`. In questa modalità:
    - gli strumenti dell'amministrazione non vengono registrati;
    - le richieste su un altro soggetto vengono rifiutate;
-   - i documenti personali di altri non compaiono nelle ricerche e non si possono scaricare.
+   - i documenti personali di altri non compaiono nelle ricerche e non si possono scaricare;
+   - ci sono due strumenti in più: `verifica_identita` (la persona esiste, in modo univoco, nel
+     condominio) ed `email_condomino` (gli indirizzi e-mail che ha in anagrafica). Il bot usa il
+     secondo per mandare i dati personali solo per e-mail, all'indirizzo registrato in
+     amministrazione, e mai in chat (`harness/cedhouse.ts`, strumento `prepara_email_dati_personali`).
 
 Il `soggetto` passato agli strumenti è un parametro scelto dal modello. Non è un'autenticazione:
 non basta a impedire che un utente chieda i dati di un altro. Il vincolo affidabile è

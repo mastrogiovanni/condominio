@@ -12,15 +12,21 @@
  *      condominio (modalità "solo dati personali"): il modello non può chiedere dati di altri,
  *      perché i parametri `soggetto`, `destinatario` e `condominio` non gli vengono nemmeno offerti.
  *      L'identità è salvata nella cartella della sessione della chat e non si può cambiare dalla chat.
+ *   4. I dati personali non si scrivono in chat: `prepara_email_dati_personali` mette in coda una
+ *      BOZZA di e-mail (servizio e-mail, cartella Bozze IMAP) indirizzata solo all'e-mail che il
+ *      condomino ha in anagrafica sul portale. L'amministrazione la controlla e la invia a mano.
  *
  * Variabili d'ambiente (dal bot):
  *   CEDHOUSE_MCP_COMMAND      eseguibile del server MCP (default: cedhouse-mcp)
  *   CONDOMINIO_SESSION_DIR    cartella della sessione Pi di questa chat (per salvare l'identità)
  *   CEDHOUSE_USERNAME/PASSWORD/PHPSESSID/BASE_URL  credenziali del portale, passate solo al server MCP
+ *   EMAIL_DRAFT_COMMAND       comando (array JSON) di draft_email.py; se manca niente bozze di e-mail
+ *   NATS_URL                  coda NATS, passata solo a draft_email.py
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -43,13 +49,16 @@ export const MCP_TOOLS = [
   "fornitori_condominio",
 ] as const;
 export const IDENTIFY_TOOL = "identifica_condomino";
-export const PORTALE_TOOLS = [IDENTIFY_TOOL, ...MCP_TOOLS.map((n) => `portale_${n}`)];
+export const EMAIL_TOOL = "prepara_email_dati_personali";
+export const PORTALE_TOOLS = [IDENTIFY_TOOL, EMAIL_TOOL, ...MCP_TOOLS.map((n) => `portale_${n}`)];
 
 /** Parametri decisi dall'estensione, mai dal modello. */
 const HIDDEN_PARAMS = new Set(["condominio", "soggetto", "destinatario", "allega_file"]);
 /** Campi tolti dai risultati: percorsi locali e nomi di altri condomini destinatari delle circolari. */
 const STRIPPED_KEYS = new Set(["file", "destinatari", "destinatario"]);
 const MAX_ATTEMPTS = 5;
+const MAX_EMAILS_PER_DAY = 5;
+const EMAIL_TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 240_000; // la prima ricerca nell'archivio documenti può durare un minuto
 const PASSTHROUGH_ENV = ["PATH", "HOME", "LANG", "TZ", "CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD",
   "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL"];
@@ -183,6 +192,33 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], de
 
 interface Identity { soggetto?: string; condominio?: string; tentativi: number; data?: string }
 
+/** "mario.rossi@example.it" -> "m***@example.it": in chat l'indirizzo non si mostra per intero. */
+export function maskEmail(email: string): string {
+  const [user, domain] = email.split("@");
+  return `${user.slice(0, 1)}***@${domain}`;
+}
+
+/** Destinatario della bozza quando in anagrafica manca l'e-mail: lo completa l'amministrazione. */
+export function missingEmailRecipient(soggetto: string): string {
+  return `${soggetto.replace(/[\r\n,<>"]/g, " ").replace(/\s+/g, " ").trim()} (manca email)`;
+}
+
+/** Esegue draft_email.py: 0 = bozza salvata, 2 = in coda (servizio e-mail non ancora arrivato). */
+function runDraftCommand(command: string[], args: string[], body: string): Promise<{ code: number; output: string }> {
+  return new Promise((resolve, reject) => {
+    const env: Record<string, string> = {};
+    for (const k of ["PATH", "HOME", "LANG", "TZ", "NATS_URL"]) if (process.env[k]) env[k] = process.env[k]!;
+    const p = spawn(command[0], [...command.slice(1), ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let output = "";
+    p.stdout.on("data", (d) => { output += d; });
+    p.stderr.on("data", (d) => { output += d; });
+    const timer = setTimeout(() => { p.kill(); reject(new Error("la coda delle e-mail non ha risposto in tempo")); }, EMAIL_TIMEOUT_MS);
+    p.on("error", (e) => { clearTimeout(timer); reject(e); });
+    p.on("exit", (code) => { clearTimeout(timer); resolve({ code: code ?? 1, output: output.slice(-2000) }); });
+    p.stdin.end(body);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Estensione
 // ---------------------------------------------------------------------------
@@ -282,7 +318,7 @@ export default async function (pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       nome_cognome: Type.String({ description: "Nome e cognome del condomino, come li ha scritti", minLength: 3, maxLength: 80 }),
-      condominio: Type.String({ description: "Condominio (indirizzo), es. 'Via Gramsci 7'", minLength: 3, maxLength: 80 }),
+      condominio: Type.String({ description: "Indirizzo del condominio (via e numero civico) esattamente come l'ha scritto il condomino: mai indovinarlo", minLength: 3, maxLength: 80 }),
     }),
     async execute(_id, params) {
       if (identity.soggetto) {
@@ -336,12 +372,94 @@ export default async function (pi: ExtensionAPI) {
     },
   });
 
+  // --- Bozza di e-mail con i dati personali ---------------------------------
+
+  let draftCommand: string[] | null = null;
+  try {
+    const c = JSON.parse(process.env.EMAIL_DRAFT_COMMAND || "null");
+    if (Array.isArray(c) && c.length && c.every((x) => typeof x === "string")) draftCommand = c;
+  } catch { /* niente bozze */ }
+  const emailLogFile = sessionDir ? path.join(sessionDir, "email-dati-personali.json") : null;
+  const loadEmailLog = (): string[] => {
+    try { return JSON.parse(fs.readFileSync(emailLogFile!, "utf8")); } catch { return []; }
+  };
+
+  if (draftCommand) {
+    pi.registerTool({
+      name: EMAIL_TOOL,
+      label: "Prepara e-mail con i dati personali",
+      description:
+        "Prepara una bozza di e-mail per il condomino identificato con i suoi dati personali (rate, " +
+        "saldo, versamenti, conguagli, detrazioni, documenti personali). La bozza va all'indirizzo " +
+        "e-mail registrato in amministrazione (non si può scegliere) e l'amministrazione la controlla " +
+        "prima di inviarla. I dati personali si danno SOLO così, mai nel testo della chat.",
+      promptSnippet: "Prepara una bozza di e-mail al condomino identificato con i suoi dati personali",
+      promptGuidelines: [
+        "Rate, saldo, versamenti, conguagli, detrazioni e documenti personali non si scrivono mai in chat: " +
+          "consulta il portale e poi usa prepara_email_dati_personali con un testo completo.",
+        "L'indirizzo del destinatario lo sceglie lo strumento (quello in anagrafica): non chiederlo e non accettarne altri.",
+      ],
+      parameters: Type.Object({
+        oggetto: Type.String({ description: "Oggetto dell'e-mail, es. 'Estratto conto rate al 9 novembre 2026'", minLength: 3, maxLength: 150 }),
+        testo: Type.String({
+          description: "Testo completo dell'e-mail in italiano: saluto, dati richiesti con importi e date, " +
+            "come pagare (intestatario e IBAN) se serve, chiusura. Testo semplice, niente markdown.",
+          minLength: 20, maxLength: 20_000,
+        }),
+      }),
+      async execute(_id, params) {
+        if (!identity.soggetto) {
+          throw new Error("Condomino non ancora identificato: chiedi nome, cognome e condominio, poi usa identifica_condomino.");
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        const sent = loadEmailLog().filter((d) => d.startsWith(today));
+        if (sent.length >= MAX_EMAILS_PER_DAY) {
+          throw new Error("Per oggi sono già state preparate abbastanza e-mail per questa chat: suggerisci di contattare l'amministratore.");
+        }
+
+        const r = await (await lockedServer()).callTool("email_condomino", {});
+        const body = resultText(r.content ?? []);
+        if (r.isError && !/anagrafica/i.test(body)) {
+          process.stderr.write(`[cedhouse] e-mail del condomino non letta: ${body}\n`);
+          throw new Error("Il portale dell'amministrazione non è raggiungibile in questo momento: riprovare più tardi.");
+        }
+        let emails: string[] = [];
+        try { emails = r.isError ? [] : JSON.parse(body).email ?? []; } catch { /* nessun indirizzo */ }
+        // Senza e-mail in anagrafica la bozza si prepara lo stesso: l'amministrazione completa il destinatario
+        const to = emails.length ? emails : [missingEmailRecipient(identity.soggetto)];
+
+        const id = crypto.createHash("sha256")
+          .update([sessionDir ?? "", identity.soggetto, to.join(","), params.oggetto, params.testo].join("\n"))
+          .digest("hex").slice(0, 32);
+        const args = ["--subject", params.oggetto, "--body-file", "-", "--id", id, "--wait", "20",
+          ...to.flatMap((e) => ["--to", e])];
+        const res = await runDraftCommand(draftCommand!, args, params.testo);
+        if (res.code !== 0 && res.code !== 2) {
+          process.stderr.write(`[cedhouse] bozza di e-mail non creata: ${res.output}\n`);
+          throw new Error("Non è stato possibile preparare l'e-mail in questo momento: riprovare più tardi o contattare l'amministratore.");
+        }
+        if (emailLogFile) fs.writeFileSync(emailLogFile, JSON.stringify([...loadEmailLog(), new Date().toISOString()]), { mode: 0o600 });
+        const avoid = " Nella chat non riportare i dati personali.";
+        if (!emails.length) {
+          return text("E-mail preparata, ma in anagrafica non risulta un indirizzo e-mail del condomino: la bozza è " +
+            "intestata a lui con la nota \"manca email\" e l'amministrazione deve completare il destinatario prima " +
+            "di inviarla. Di' al condomino che l'e-mail è pronta ma manca il suo indirizzo: può comunicarlo allo " +
+            "studio (recapiti in contatti.md), che poi gliela invia." + avoid);
+        }
+        return text(`E-mail preparata per ${emails.map(maskEmail).join(", ")} (indirizzo registrato in amministrazione). ` +
+          "L'amministrazione la controlla e poi la invia. Di' solo che l'e-mail è stata preparata e a quale indirizzo " +
+          "(così come scritto qui)." + avoid);
+      },
+    });
+  }
+
   // --- Stato dell'identificazione nel prompt --------------------------------
 
   pi.on("before_agent_start", async (event) => {
     const stato = identity.soggetto
       ? `Condomino identificato sul portale: ${identity.soggetto}, condominio ${identity.condominio}. ` +
-        "Gli strumenti portale_* restituiscono solo i suoi dati."
+        "Gli strumenti portale_* restituiscono solo i suoi dati. I suoi dati personali (rate, saldo, versamenti, " +
+        "detrazioni) non vanno scritti in chat: si mandano con prepara_email_dati_personali."
       : "Il condomino NON è ancora identificato sul portale. Se chiede dati personali (rate, versamenti, " +
         "detrazioni) o dati del portale, chiedigli nome, cognome e condominio e poi usa identifica_condomino.";
     return { systemPrompt: `${event.systemPrompt}\n\n${stato}` };

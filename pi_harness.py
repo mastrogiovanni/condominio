@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import shlex
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -82,6 +83,12 @@ CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
     "elenca_cartelle_documenti", "elenca_documenti", "cerca_documenti", "scarica_documento",
     "elenca_gestioni", "spese_gestione", "preventivo_consuntivo", "elenco_fatture", "fornitori_condominio",
 )]
+# I dati personali del portale si mandano con una bozza di e-mail (servizio e-mail, cartella Bozze):
+# harness/cedhouse.ts lancia draft_email.py, che mette la richiesta nella coda NATS.
+EMAIL_DRAFTS_ENABLED = CEDHOUSE_ENABLED and env_flag("EMAIL_DRAFTS_ENABLED", default=True)
+EMAIL_DRAFT_COMMAND = [sys.executable, os.path.join(PROJECT_DIR, "draft_email.py")]
+if EMAIL_DRAFTS_ENABLED:
+    CEDHOUSE_TOOLS.append("prepara_email_dati_personali")
 
 # --- Segnalazione guasti su Gestendo (server MCP in mcp/, collegato da harness/gestendo.ts) ---
 # Spento di default: crea interventi reali presso la ditta di manutenzione.
@@ -139,6 +146,10 @@ def _pi_env(session_dir: str | None = None) -> dict:
     if CEDHOUSE_ENABLED:
         env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
         env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
+    if EMAIL_DRAFTS_ENABLED:
+        env["EMAIL_DRAFT_COMMAND"] = json.dumps(EMAIL_DRAFT_COMMAND)
+        if os.getenv("NATS_URL"):
+            env["NATS_URL"] = os.environ["NATS_URL"]
     if GESTENDO_ENABLED:
         env.update({k: os.environ[k] for k in GESTENDO_ENV if k in os.environ})
         env["GESTENDO_MCP_COMMAND"] = GESTENDO_MCP_COMMAND

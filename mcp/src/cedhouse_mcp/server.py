@@ -989,8 +989,28 @@ async def verifica_identita() -> dict:
     return {"condominio": cond["nome"], "soggetto": sogg["nome"]}
 
 
+async def email_condomino() -> dict:
+    """Indirizzi e-mail registrati in anagrafica per il condomino configurato (CEDHOUSE_SOGGETTO).
+
+    Serve a preparare le bozze di e-mail con i suoi dati personali: si scrive solo all'indirizzo che
+    l'amministrazione conosce, mai a uno indicato in chat."""
+    c = client()
+    try:
+        async with c.lock:
+            cond = await c.use_condominio(CONDOMINIO_DEFAULT)
+            tables = P.parse_tables(await c.get("controllers/schedaSoggetti.php"))
+    except Exception as e:
+        raise _err(e) from e
+    righe = [r for r in (tables[0]["righe"] if tables else []) if _name_matches(SOGGETTO_BLOCCATO, r.get("Nome"))]
+    if len(righe) != 1:
+        raise ToolError("Anagrafica del condomino non trovata in modo univoco.")
+    emails = P.extract_emails(" ".join(str(v) for v in righe[0].values()))
+    return {"condominio": cond["nome"], "soggetto": SOGGETTO_BLOCCATO, "email": emails}
+
+
 if SOGGETTO_BLOCCATO:
     mcp.tool(annotations=READ_ONLY)(verifica_identita)
+    mcp.tool(annotations=READ_ONLY)(email_condomino)
 
 if not SOLO_PERSONALI:
     for _fn in (situazione_contabile, anagrafica_soggetti, unita_intestatari, estratto_conto, movimenti_bancari, segnalazioni):
