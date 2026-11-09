@@ -403,26 +403,67 @@ def parse_situazione_contabile(markup: str) -> list[dict]:
 # Documenti (schedaDocAllView.php, loadDocs.php, loadAllegatoIntervento.php)
 # ---------------------------------------------------------------------------
 
+_TREE_TEXTAREA_RE = re.compile(r"<textarea[^>]*\bid=[\"']txt_folderjsondata[\"'][^>]*>(.*?)</textarea>", re.S | re.I)
+_TREE_VALUE_RE = re.compile(r"\bvalue=[\"'](\[\{.*)", re.S)
+
+
+def _tree_json(markup: str) -> list:
+    """JSON dell'albero delle cartelle. Si legge per intero: le cartelle hanno sottocartelle
+    (`children`) e documenti (`docs`) annidati, quindi una regex che si ferma al primo "}]"
+    taglierebbe il JSON a metà."""
+    m = _TREE_TEXTAREA_RE.search(markup)
+    if m:
+        return json.loads(html_lib.unescape(m.group(1)).strip() or "[]")
+    m = _TREE_VALUE_RE.search(markup)
+    start = None
+    text = markup
+    if m:
+        text, start = html_lib.unescape(m.group(1)), 0
+    else:
+        i = markup.find('[{"id"')
+        start = i if i >= 0 else None
+    if start is None:
+        return []
+    data, _ = json.JSONDecoder().raw_decode(text, start)  # si ferma alla fine dell'array, non prima
+    return data
+
+
 def parse_doc_tree(markup: str) -> list[dict]:
-    m = re.search(r'value=["\'](\[\{.*?\}\])["\']', markup, re.S)
-    raw = m.group(1) if m else None
-    if raw is None:
-        m = re.search(r"(\[\{\"id\".*?\}\])", markup, re.S)
-        raw = m.group(1) if m else "[]"
-    data = json.loads(html_lib.unescape(raw))
-    out = []
-    for n in data:
-        nome = re.sub(r"\s*\(\d+\)\s*$", "", n.get("text", "")).strip()
-        out.append(
-            {
-                "id": n["id"],
-                "nome": nome,
-                "percorso": n.get("path"),
-                "padre": n.get("parent_id"),
-                "numero_documenti": int(n.get("numdocsPermessi") or n.get("numdocs") or 0),
-            }
-        )
+    """Cartelle dell'archivio, sottocartelle comprese (in profondità, dopo la cartella madre)."""
+    out: list[dict] = []
+
+    def walk(nodes, padre=None, livello=0):
+        for n in nodes or []:
+            if not isinstance(n, dict) or "id" not in n:
+                continue
+            nome = re.sub(r"\s*\(\d+\)\s*$", "", n.get("text", "")).strip()
+            out.append(
+                {
+                    "id": n["id"],
+                    "nome": nome,
+                    "percorso": n.get("path"),
+                    "padre": n.get("parent_id") or padre,
+                    "livello": livello,
+                    "numero_documenti": int(n.get("numdocsPermessi") or n.get("numdocs") or 0),
+                }
+            )
+            walk(n.get("children"), n["id"], livello + 1)
+
+    walk(_tree_json(markup))
     return out
+
+
+def folder_with_descendants(tree: list[dict], selected: list[dict]) -> list[dict]:
+    """Le cartelle scelte più tutte le loro sottocartelle, senza doppioni, nell'ordine dell'albero."""
+    ids = {f["id"] for f in selected}
+    changed = True
+    while changed:
+        changed = False
+        for f in tree:
+            if f["id"] not in ids and f.get("padre") in ids:
+                ids.add(f["id"])
+                changed = True
+    return [f for f in tree if f["id"] in ids]
 
 
 _ATT_RE = re.compile(r"loadMeAllegatoIntervento\('([^']*)','([^']*)','([^']*)'")
