@@ -126,6 +126,12 @@ function el(tag, className, text) {
   if (text !== undefined && text !== null) node.textContent = text;
   return node;
 }
+// Messaggio con il markdown reso (renderMarkdown in admin.js costruisce nodi, non usa innerHTML)
+function mdEl(tag, className, text) {
+  const node = el(tag, (className ? className + ' ' : '') + 'md');
+  node.append(renderMarkdown(text));
+  return node;
+}
 function add(parent, ...children) { parent.append(...children.filter(Boolean)); return parent; }
 
 const dateFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'medium' });
@@ -170,7 +176,7 @@ function renderList() {
     const row = add(el('div', 'row'), el('span', 'chat', 'Chat ' + chatLabel(s.chat)));
     if (s.errors || s.tool_errors) { const n = s.errors + s.tool_errors; row.append(el('span', 'chip err', `${n} ${n === 1 ? 'errore' : 'errori'}`)); }
     row.append(el('span', 'cost', fmtCost(s.cost)));
-    a.append(row, el('div', 'snip', s.first_request || '(nessuna richiesta)'));
+    a.append(row, el('div', 'snip', plainMarkdown(s.first_request) || '(nessuna richiesta)'));
     a.append(el('div', 'sub', `${fmtDate(s.updated)} · ${s.user_messages} richieste · ${s.tool_calls} strumenti · ${s.models.join(', ') || '—'}`));
     return a;
   }));
@@ -271,7 +277,7 @@ function renderAssistant(entry, results) {
       step.append(detailsBox(`th:${entry.id}:${i}`, 'think', [`Ragionamento · ${fmtInt(c.thinking.length)} caratteri`],
         [el('pre', '', c.thinking)], false));
     } else if (c.type === 'text') {
-      if (c.text && c.text.trim()) step.append(el('div', 'text a', c.text));
+      if (c.text && c.text.trim()) step.append(mdEl('div', 'text a', c.text));
     } else if (c.type === 'toolCall') {
       step.append(renderToolCall(c, results.get(c.id)));
     } else {
@@ -443,7 +449,7 @@ function renderDetail(chat, file, data) {
     turn.append(add(el('div', 'turn-head'), el('b', '', `Richiesta ${i + 1}`), el('span', '', fmtDate(t.user.timestamp)),
       el('span', 'right', `${fmtCost(t.cost)} · token ${fmtInt(t.input)}/${fmtInt(t.output)} · ${t.tools} strumenti · ${fmtDur(t.end - tsMs(t.user))}`)));
     const body = el('div', 'turn-body');
-    body.append(add(el('div', 'block'), el('p', 'label', 'Richiesta'), el('div', 'text q', contentText(t.user.message.content))));
+    body.append(add(el('div', 'block'), el('p', 'label', 'Richiesta'), mdEl('div', 'text q', contentText(t.user.message.content))));
     if (t.items.length) body.append(el('p', 'label', 'Elaborazione e risposta'));
     else body.append(el('div', 'sys', 'Nessuna risposta registrata per questa richiesta.'));
     for (const e of t.items) body.append(renderEvent(e, results));
@@ -477,7 +483,7 @@ function fromHash() {
   renderList();
   if (selected) { window.scrollTo(0, 0); refreshDetail(true); }
   else $('detail').replaceChildren(...(pending ? [el('div', 'notice ' + (pending.ok ? 'ok' : 'err'), pending.text)] : []),
-                                   el('div', 'empty', 'Seleziona una sessione dall'elenco.'));
+                                   el('div', 'empty', "Seleziona una sessione dall'elenco."));
 }
 
 $('q').addEventListener('input', renderList);

@@ -62,6 +62,12 @@ function el(tag, className, text) {
   if (text !== undefined && text !== null) node.textContent = text;
   return node;
 }
+// Messaggio con il markdown reso (renderMarkdown in admin.js costruisce nodi, non usa innerHTML)
+function mdEl(tag, className, text) {
+  const node = el(tag, (className ? className + ' ' : '') + 'md');
+  node.append(renderMarkdown(text));
+  return node;
+}
 const dateFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
 const dayFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'full' });
 const timeFmt = new Intl.DateTimeFormat('it-IT', { timeStyle: 'short' });
@@ -91,7 +97,7 @@ function renderList() {
     a.href = '#' + encodeURIComponent(s.chat) + '/' + encodeURIComponent(s.file);
     const ch = channelOf(s.chat);
     a.append(el('div', 'chat', `${ch ? ch + ' · ' : ''}${chatLabel(s.chat)}`),
-             el('div', 'snip', s.first_request || '(nessun messaggio)'),
+             el('div', 'snip', plainMarkdown(s.first_request) || '(nessun messaggio)'),
              el('div', 'sub', `${fmt(dateFmt, s.updated)} · ${s.user_messages} ${s.user_messages === 1 ? 'messaggio' : 'messaggi'}`));
     return a;
   }));
@@ -121,7 +127,8 @@ function renderDetail(chat, file, messages) {
     if (d && d !== day) { nodes.push(el('div', 'day', d)); day = d; }
     const box = el('div', `msg ${m.role}${m.error ? ' error' : ''}`);
     box.append(el('div', 'who', `${m.role === 'user' ? 'Condomino' : 'Bot'} · ${fmt(timeFmt, m.timestamp)}`),
-               el('div', 'bubble', m.error ? 'Nessuna risposta: il condomino ha ricevuto il messaggio di errore.' : m.text));
+               m.error ? el('div', 'bubble', 'Nessuna risposta: il condomino ha ricevuto il messaggio di errore.')
+                       : mdEl('div', 'bubble', m.text));
     nodes.push(box);
   }
   if (!messages.length) nodes.push(el('div', 'empty', 'Nessun messaggio in questa conversazione.'));
@@ -147,7 +154,7 @@ function fromHash() {
   selected = i > 0 ? `${decodeURIComponent(h.slice(0, i))}/${decodeURIComponent(h.slice(i + 1))}` : null;
   renderList();
   if (selected) { window.scrollTo(0, 0); refreshDetail(true); }
-  else $('detail').replaceChildren(el('div', 'empty', 'Seleziona una conversazione dall'elenco.'));
+  else $('detail').replaceChildren(el('div', 'empty', "Seleziona una conversazione dall'elenco."));
 }
 
 $('q').addEventListener('input', renderList);

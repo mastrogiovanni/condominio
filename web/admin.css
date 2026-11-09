@@ -68,3 +68,21 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
   .layout > aside { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
   .page { padding: 20px 16px 40px; }
 }
+
+/* Testo markdown dei messaggi (renderMarkdown in admin.js). div.md vince sul pre-wrap delle pagine. */
+div.md { white-space: normal; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 .55em; }
+.md p.h { font-weight: 650; }
+.md ul, .md ol { margin: .2em 0 .55em; padding-left: 1.4em; }
+.md li { margin: .1em 0; }
+.md blockquote { margin: 0 0 .55em; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: .6em 0; }
+.md code { background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.md pre { margin: 0 0 .55em; padding: 8px 10px; background: var(--code); border: 1px solid var(--line); border-radius: 6px;
+          white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.md .table { overflow-x: auto; margin: 0 0 .55em; }
+.md table { border-collapse: collapse; font-size: .93em; }
+.md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--bubble); font-weight: 650; }
