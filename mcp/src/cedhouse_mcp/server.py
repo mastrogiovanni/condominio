@@ -1,4 +1,4 @@
-"""Server MCP per il portale condomini CedHouse Suite (Amministrazione CFP).
+"""Server MCP per il portale condomini CedHouse Suite dello studio dell'amministratore.
 
 Espone in SOLA LETTURA: rate e versamenti, situazione contabile, documenti (circolari,
 verbali, detrazioni fiscali, regolamento...), fatture, spese, estratto conto e movimenti
@@ -35,7 +35,7 @@ from pydantic import Field
 
 from . import openbao_env as _openbao
 from . import parsers as P
-from .client import CedHouseClient, CedHouseError
+from .client import DEFAULT_BASE_URL, CedHouseClient, CedHouseError
 
 log = logging.getLogger("cedhouse_mcp")
 
@@ -81,7 +81,7 @@ def client() -> CedHouseClient:
                 session_id=os.environ.get("CEDHOUSE_PHPSESSID") or None,
                 username=os.environ.get("CEDHOUSE_USERNAME") or None,
                 password=os.environ.get("CEDHOUSE_PASSWORD") or None,
-                base_url=os.environ.get("CEDHOUSE_BASE_URL") or "https://cfp.cedhousesuite.it",
+                base_url=os.environ.get("CEDHOUSE_BASE_URL") or DEFAULT_BASE_URL,
             )
         except CedHouseError as e:
             raise ToolError(str(e)) from e
@@ -98,7 +98,7 @@ async def lifespan(_app):
 
 
 INSTRUCTIONS = """\
-Accesso in sola lettura al portale condomini CedHouse Suite (Amministrazione CFP).
+Accesso in sola lettura al portale condomini CedHouse Suite dello studio dell'amministratore.
 Guida rapida alle domande tipiche:
 - "Quali rate devo pagare?"            -> rate_da_pagare
 - "Quali versamenti vi risultano?"     -> versamenti

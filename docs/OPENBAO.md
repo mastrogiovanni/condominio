@@ -61,7 +61,7 @@ scripts/bao help                        # tutti i comandi
 |---|---|---|---|
 | `compose` | `PUBLIC_HOST`, `ACME_EMAIL`, `DASHBOARD_BASIC_AUTH`, `DASHBOARD_PORT`, `POSTGRES_PASSWORD`, `COMPOSE_PROFILES` | `compose` (scripts/bao) | `scripts/bao up` |
 | `llm` | `OPENROUTER_API_KEY` (o altre `*_API_KEY`), `PI_PROVIDER`, `PI_MODEL`, `PI_*` | `core` | `scripts/bao compose restart core` |
-| `cedhouse` | `CEDHOUSE_ENABLED`, `CEDHOUSE_USERNAME`, `CEDHOUSE_PASSWORD`, `CEDHOUSE_PHPSESSID` | `core`, `mcp` | restart `core` |
+| `cedhouse` | `CEDHOUSE_ENABLED`, `CEDHOUSE_USERNAME`, `CEDHOUSE_PASSWORD`, `CEDHOUSE_PHPSESSID`, `CEDHOUSE_BASE_URL` | `core`, `mcp` | restart `core` |
 | `gestendo` | `GESTENDO_ENABLED`, `GESTENDO_USERNAME`, `GESTENDO_PASSWORD`, `GESTENDO_AMMINISTRATORE`, `GESTENDO_MAX_SEGNALAZIONI_GIORNO` | `core`, `mcp` | restart `core` |
 | `core` | limiti e parametri: `RATE_LIMIT_*`, `MAX_MESSAGE_CHARS`, `CORE_*`... | `core` | restart `core` |
 | `telegram` | `BOT_API_KEY`, `TELEGRAM_ENABLED`, `ALLOWED_USER_IDS`, `ALLOWED_CHAT_IDS` | `telegram` | restart `telegram` |

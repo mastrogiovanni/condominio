@@ -1,4 +1,4 @@
-"""Client HTTP per il portale CedHouse Suite (https://cfp.cedhousesuite.it).
+"""Client HTTP per il portale CedHouse Suite (host configurabile con CEDHOUSE_BASE_URL).
 
 Il portale è una web-app PHP con stato lato server: condominio, gestione, soggetto, anno
 fatture, conto ecc. sono "filtri" salvati nella sessione PHP con chiamate
@@ -23,7 +23,8 @@ from . import parsers as P
 
 log = logging.getLogger("cedhouse_mcp")
 
-DEFAULT_BASE_URL = "https://cfp.cedhousesuite.it"
+# Host del portale dello studio; si cambia con CEDHOUSE_BASE_URL (ogni studio ha il suo sottodominio)
+DEFAULT_BASE_URL = "https://studiodistefano.cedhousesuite.it"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"

@@ -2,7 +2,8 @@
 
 Server [MCP](https://modelcontextprotocol.io) che dà a un assistente AI (Claude Code, Claude
 Desktop, il bot del condominio...) accesso in **sola lettura** al portale condomini CedHouse Suite
-di Amministrazione CFP (`https://cfp.cedhousesuite.it`).
+dello studio dell'amministratore (default `https://studiodistefano.cedhousesuite.it`, configurabile
+con `CEDHOUSE_BASE_URL`).
 
 Il server serve a rispondere a domande come queste:
 
@@ -49,6 +50,7 @@ Nel bot in Docker i server MCP ricevono le variabili dal core e non leggono Open
 |---|---|
 | `CEDHOUSE_USERNAME`, `CEDHOUSE_PASSWORD` | credenziali del portale. Il server fa login da solo e rifà il login quando la sessione scade. **Consigliato.** |
 | `CEDHOUSE_PHPSESSID` | in alternativa: il cookie `PHPSESSID` di una sessione aperta nel browser. Scade, e va aggiornato a mano. |
+| `CEDHOUSE_BASE_URL` | indirizzo del portale dello studio. Default: `https://studiodistefano.cedhousesuite.it`. |
 | `CEDHOUSE_CONDOMINIO` | condominio predefinito (nome o id). Se manca, si usa il primo dell'elenco. |
 | `CEDHOUSE_SOGGETTO` | **modalità condomino**: limita rate, versamenti e documenti personali a questa persona (vedi *Privacy*). |
 | `CEDHOUSE_SOLO_DATI_PERSONALI` | `true` nasconde gli strumenti con dati di tutti i condomini. Vale `true` di default se `CEDHOUSE_SOGGETTO` è impostato. |
