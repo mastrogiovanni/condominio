@@ -164,3 +164,10 @@ def test_parse_conto_has_iban_and_holder():
     assert P.parse_conto("C/C BANCA", "Via Roma 1") is None
     assert P.intestazione_condominio("Condominio Via Roma 1") == "Condominio Via Roma 1"
     assert P.intestazione_condominio("Cond. Via Roma 1") == "Cond. Via Roma 1"
+
+
+def test_extract_emails_from_contatti():
+    contatti = "06 1234567 333 1234567 Mario.Rossi@Example.it; mario.rossi@example.it, altro_1@posta.example.com"
+    assert P.extract_emails(contatti) == ["Mario.Rossi@Example.it", "altro_1@posta.example.com"]
+    assert P.extract_emails("06 1234567") == []
+    assert P.extract_emails(None) == []

@@ -33,7 +33,7 @@ for (const p of ["../.env", "/etc/passwd", "~/.ssh/id_rsa", "@../.env", "avvisi/
                  path.join(ROOT, "harness/skills/../../.env"), path.join(ROOT, "harness/guard.ts"), ""])
   await test(`read bloccato: ${JSON.stringify(p)}`, async () => assert.equal((await toolCall("read", { path: p }))?.block, true));
 await test("read consentito su una skill", async () =>
-  assert.equal(await toolCall("read", { path: path.join(ROOT, "harness/skills/avvisi/SKILL.md") }), undefined));
+  assert.equal(await toolCall("read", { path: path.join(ROOT, "harness/skills/verbali-assemblee/SKILL.md") }), undefined));
 
 // leggi_documento confinato ai documenti
 for (const p of ["../.env", "/etc/passwd", "../harness/system.md", "../../../../etc/hosts", "avvisi"])
@@ -129,6 +129,19 @@ await test("errori del server senza nomi di strumenti né id", async () => {
   assert.doesNotMatch(amb, /id \d+/);
   assert.match(amb, /Pirandello 9/);
   assert.doesNotMatch(gest.erroreLeggibile("Errore di rete verso Gestendo: timeout"), /Gestendo|rete/);
+});
+
+// E-mail con i dati personali
+await test("lo strumento delle e-mail è in allowlist", async () => {
+  assert.ok(ced.PORTALE_TOOLS.includes(ced.EMAIL_TOOL));
+  assert.equal(await toolCall(ced.EMAIL_TOOL, {}), undefined);
+});
+await test("indirizzo e-mail mascherato in chat", async () => {
+  assert.equal(ced.maskEmail("mario.rossi@example.it"), "m***@example.it");
+});
+await test("senza e-mail in anagrafica: destinatario con nome e nota", async () => {
+  assert.equal(ced.missingEmailRecipient("Rossi Mario"), "Rossi Mario (manca email)");
+  assert.equal(ced.missingEmailRecipient("Rossi, Mario <x>\n"), "Rossi Mario x (manca email)");
 });
 
 console.log(`\n${n} test superati`);
