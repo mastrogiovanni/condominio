@@ -1,7 +1,7 @@
 # OpenBao: segreti e configurazione
 
 Tutta la configurazione dell'assistente (token Telegram, chiavi LLM, credenziali CedHouse e Gestendo,
-codice della chat web, password di `/admin`, limiti...) sta in [OpenBao](https://openbao.org), il
+codice della chat web, limiti...) sta in [OpenBao](https://openbao.org), il
 fork open source di HashiCorp Vault, che gira nel suo container (`openbao`). I file `.env` e
 `mcp/.env` contengono solo il riferimento al server.
 
@@ -23,7 +23,7 @@ scripts/bao help                        # tutti i comandi
 ```
 
 > **Perché `scripts/bao compose` e non `docker compose`?** `compose.yaml` usa alcune variabili
-> (`ACME_EMAIL`, `DASHBOARD_BASIC_AUTH`, `PUBLIC_HOST`...) che ora stanno in OpenBao. `scripts/bao`
+> (`ACME_EMAIL`, `PUBLIC_HOST`...) che ora stanno in OpenBao. `scripts/bao`
 > le legge e poi chiama `docker compose` con gli stessi argomenti. Un `docker compose` diretto si
 > ferma con il messaggio "Avvia con scripts/bao".
 
@@ -59,7 +59,7 @@ scripts/bao help                        # tutti i comandi
 
 | Percorso | Contenuto | Letto da (AppRole) | Dopo una modifica |
 |---|---|---|---|
-| `compose` | `PUBLIC_HOST`, `ACME_EMAIL`, `DASHBOARD_BASIC_AUTH`, `DASHBOARD_PORT`, `POSTGRES_PASSWORD`, `COMPOSE_PROFILES` | `compose` (scripts/bao) | `scripts/bao up` |
+| `compose` | `PUBLIC_HOST`, `ACME_EMAIL`, `DASHBOARD_PORT`, `POSTGRES_PASSWORD`, `COMPOSE_PROFILES` | `compose` (scripts/bao) | `scripts/bao up` |
 | `llm` | `OPENROUTER_API_KEY` (o altre `*_API_KEY`), `PI_PROVIDER`, `PI_MODEL`, `PI_*` | `core` | `scripts/bao compose restart core` |
 | `cedhouse` | `CEDHOUSE_ENABLED`, `CEDHOUSE_USERNAME`, `CEDHOUSE_PASSWORD`, `CEDHOUSE_PHPSESSID`, `CEDHOUSE_BASE_URL` | `core`, `mcp` | restart `core` |
 | `gestendo` | `GESTENDO_ENABLED`, `GESTENDO_USERNAME`, `GESTENDO_PASSWORD`, `GESTENDO_AMMINISTRATORE`, `GESTENDO_MAX_SEGNALAZIONI_GIORNO` | `core`, `mcp` | restart `core` |
@@ -107,8 +107,7 @@ cp openbao/variabili.example.env /tmp/variabili.env && chmod 600 /tmp/variabili.
 $EDITOR /tmp/variabili.env
 scripts/bao import-env /tmp/variabili.env && rm /tmp/variabili.env
 #  b) uno alla volta
-scripts/bao set compose ACME_EMAIL=tu@example.com PUBLIC_HOST=mastrogiovanni.ddns.net
-scripts/bao set compose DASHBOARD_BASIC_AUTH    # incollare l'output di: docker run --rm httpd:2.4-alpine htpasswd -nbB admin 'password'
+scripts/bao set compose ACME_EMAIL=tu@example.com PUBLIC_HOST=condominio.example.org
 scripts/bao set telegram BOT_API_KEY
 # poi avviare tutto
 scripts/bao up --build

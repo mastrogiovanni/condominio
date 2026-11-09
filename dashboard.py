@@ -1,5 +1,5 @@
-"""Interfaccia web di amministrazione: QR di collegamento a WhatsApp, elenco dei messaggi,
-ispezione delle sessioni Pi, conversazioni in solo testo.
+"""Interfaccia di amministrazione: home con le spiegazioni, collegamento a WhatsApp (QR),
+conversazioni in solo testo, dettaglio delle sessioni Pi. Pagine in web/, menu comune in admin.js.
 
 Le uniche scritture: cancellare l'identità CedHouse di una chat o la sua trascrizione Pi."""
 import asyncio
@@ -16,12 +16,14 @@ from aiohttp import web
 log = logging.getLogger("condominio.dashboard")
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-INDEX_HTML = os.path.join(WEB_DIR, "index.html")
+HOME_HTML = os.path.join(WEB_DIR, "home.html")
+WHATSAPP_HTML = os.path.join(WEB_DIR, "whatsapp.html")
+# File comuni alle pagine (stile e menu a sinistra)
+ASSETS = {"admin.css": "text/css", "admin.js": "text/javascript"}
 SESSIONS_HTML = os.path.join(WEB_DIR, "sessions.html")
 CONVERSATIONS_HTML = os.path.join(WEB_DIR, "conversations.html")
 IDENTITY_FILE = "identita-portale.json"  # scritto da harness/cedhouse.ts
 CHAT_PREFIX = "chat-"  # cartelle create da pi_harness.PiSession
-MAX_MESSAGES = 200
 # Nomi ammessi nelle URL delle sessioni: niente "/", "..", né file diversi dai .jsonl di Pi
 # (nella stessa cartella c'è identita-portale.json, che non va esposto)
 _DIR_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -215,22 +217,28 @@ def _same_origin(request: web.Request) -> bool:
     return urlsplit(origin).netloc == request.host
 
 
-def build_app(store, get_status, sessions_dir: str | None = None, pool=None) -> web.Application:
+def build_app(get_status, sessions_dir: str | None = None, pool=None) -> web.Application:
     """`get_status` restituisce (anche come coroutine) lo stato dei canali mostrato dalla pagina;
     `sessions_dir` è la cartella delle sessioni di Pi (una sottocartella per chat); `pool` è il
     SessionPool del core: serve a fermare Pi di una chat prima di cancellarne i file."""
 
-    async def index(_request):
-        return web.FileResponse(INDEX_HTML, headers={"Cache-Control": "no-store"})
+    def page(path):
+        async def handler(_request):
+            return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+        return handler
+
+    async def asset(request):
+        name = request.match_info["name"]
+        if name not in ASSETS:
+            raise web.HTTPNotFound()
+        return web.FileResponse(os.path.join(WEB_DIR, name),
+                                headers={"Cache-Control": "no-cache", "Content-Type": ASSETS[name]})
 
     async def status(_request):
         status = get_status()
         if inspect.isawaitable(status):  # nel core lo stato dei canali si legge da NATS
             status = await status
         return _json(status)
-
-    async def messages(_request):
-        return _json(await store.latest(MAX_MESSAGES))
 
     async def sessions_page(_request):
         return web.FileResponse(SESSIONS_HTML, headers={"Cache-Control": "no-store"})
@@ -288,9 +296,10 @@ def build_app(store, get_status, sessions_dir: str | None = None, pool=None) -> 
         return _json({"removed_files": await _clear(request, clear_messages, "messaggi")})
 
     app = web.Application()
-    app.router.add_get("/", index)
+    app.router.add_get("/", page(HOME_HTML))
+    app.router.add_get("/whatsapp", page(WHATSAPP_HTML))
+    app.router.add_get("/{name:admin\\.(?:css|js)}", asset)
     app.router.add_get("/api/status", status)
-    app.router.add_get("/api/messages", messages)
     app.router.add_get("/sessioni", sessions_page)
     app.router.add_get("/api/sessions", sessions)
     app.router.add_get("/api/sessions/{chat}/{file}", session)
@@ -301,8 +310,8 @@ def build_app(store, get_status, sessions_dir: str | None = None, pool=None) -> 
     return app
 
 
-async def start(store, get_status, port: int, sessions_dir: str | None = None, pool=None) -> web.AppRunner:
-    runner = web.AppRunner(build_app(store, get_status, sessions_dir, pool), access_log=None)
+async def start(get_status, port: int, sessions_dir: str | None = None, pool=None) -> web.AppRunner:
+    runner = web.AppRunner(build_app(get_status, sessions_dir, pool), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("Interfaccia web in ascolto sulla porta %s", port)

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home · Assistente del Condominio</title>
+<link rel="stylesheet" href="admin.css">
+<style>
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 28px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card .k { color: var(--muted); font-size: 13px; display: flex; gap: 8px; align-items: center; }
+  .card .v { font-size: 17px; font-weight: 650; margin-top: 2px; }
+  .card .d { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
+  .dot.on { background: var(--accent); } .dot.warn { background: var(--warn); } .dot.err { background: var(--err); }
+
+  h2 { font-size: 17px; margin: 30px 0 10px; }
+  .sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .sec { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+         color: inherit; text-decoration: none; }
+  .sec:hover { border-color: var(--accent); }
+  .sec b { color: var(--accent); font-size: 15px; }
+  .sec p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+  .prose { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 20px; }
+  .prose p, .prose li { color: var(--ink); }
+  .prose ul, .prose ol { padding-left: 20px; }
+  .prose li { margin-bottom: 6px; }
+  .prose code { background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .tip { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; font-size: 14px; margin: 12px 0; }
+</style>
+</head>
+<body data-page="home" data-own-status>
+<div class="app">
+  <aside class="side" id="side"></aside>
+  <main class="content">
+    <div class="page">
+      <h1 class="page-title">Benvenuto</h1>
+      <p class="page-sub">Pannello di amministrazione dell'assistente virtuale del condominio.</p>
+
+      <div class="cards" id="cards" aria-live="polite"></div>
+
+      <h2>Che cosa fa l'assistente</h2>
+      <div class="prose">
+        <p>L'assistente risponde ai condomini su <b>Telegram</b>, <b>WhatsApp</b> e nella <b>chat web</b>.
+          Consulta i documenti del condominio (avvisi, verbali, regolamento, contatti) e, dopo che il condomino
+          si è identificato con nome, cognome e condominio, i suoi dati sul portale dell'amministrazione
+          (CedHouse): rate da pagare, versamenti, detrazioni fiscali, documenti.</p>
+        <p>Ogni chat ha una sua sessione separata: un condomino non vede mai le conversazioni né i dati degli altri.
+          Il bot non esegue pagamenti e non modifica i dati del portale; se è attiva la segnalazione guasti
+          (Gestendo), può aprire un intervento presso la ditta di manutenzione per conto del condomino.</p>
+      </div>
+
+      <h2>Le sezioni</h2>
+      <div class="sections">
+        <a class="sec" href="whatsapp"><b>WhatsApp</b>
+          <p>Collegamento del numero WhatsApp: mostra il QR code da inquadrare con il telefono, oppure il numero già collegato.</p></a>
+        <a class="sec" href="conversazioni"><b>Conversazioni</b>
+          <p>Le chat come le vede il condomino: solo i messaggi scambiati tra condomino e bot, senza dettagli tecnici.</p></a>
+        <a class="sec" href="sessioni"><b>Dettaglio sessioni</b>
+          <p>Ogni passaggio del bot: documenti e strumenti consultati, errori, token e costi. Da qui si cancellano
+            identità e messaggi di una chat.</p></a>
+      </div>
+
+      <h2>Operazioni frequenti</h2>
+      <div class="prose">
+        <ul>
+          <li><b>Il condomino si è identificato con il nome sbagliato</b> o ha esaurito i tentativi: apri la sua
+            sessione in <a href="sessioni">Dettaglio sessioni</a> e premi <b>Cancella identità</b>. La conversazione
+            resta; al prossimo messaggio il bot gli chiederà di nuovo nome e condominio.</li>
+          <li><b>Ripartire da zero con una chat</b>: <b>Cancella messaggi</b> nello stesso pannello elimina la
+            trascrizione e il bot ne perde il contesto. Conviene cancellare prima l'identità: senza messaggi la chat
+            non compare più nell'elenco.</li>
+          <li><b>WhatsApp non risponde</b>: controlla in <a href="whatsapp">WhatsApp</a> che il numero sia collegato
+            e che ci siano numeri autorizzati.</li>
+          <li><b>Una risposta è sbagliata</b>: in <a href="sessioni">Dettaglio sessioni</a> si vede quali documenti o
+            dati del portale ha letto il bot per rispondere.</li>
+        </ul>
+      </div>
+
+      <h2>Configurazione e accesso</h2>
+      <div class="prose">
+        <p>Impostazioni e segreti (token, chiavi, credenziali del portale, numeri autorizzati) stanno in
+          <b>OpenBao</b> e si cambiano dal computer del condominio con <code>scripts/bao</code>, per esempio
+          <code>scripts/bao set whatsapp WHATSAPP_ALLOWED_SENDERS=…</code> seguito da
+          <code>scripts/bao compose restart whatsapp</code>. La guida completa è in <code>docs/OPENBAO.md</code>.</p>
+        <div class="tip">Questo pannello non è su internet: si apre solo da questo computer su
+          <code>http://127.0.0.1:8088/</code>. Da un altro computer serve un tunnel SSH:
+          <code>ssh -N -L 8088:127.0.0.1:8088 utente@server</code>, poi si apre lo stesso indirizzo.
+          L'unica pagina pubblica è la chat web dei condomini.</div>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="admin.js"></script>
+<script>
+const LABEL = {
+  open: ['on', 'Collegato'], qr: ['warn', 'Da collegare'], connecting: ['warn', 'In connessione'],
+  error: ['err', 'Errore'], disabled: ['', 'Spento'],
+};
+function card(name, state, detail) {
+  const [cls, text] = LABEL[state] || ['err', state || 'Sconosciuto'];
+  const c = document.createElement('div');
+  c.className = 'card';
+  const k = document.createElement('div');
+  k.className = 'k';
+  const dot = document.createElement('span');
+  dot.className = 'dot ' + cls;
+  k.append(dot, name);
+  const v = document.createElement('div');
+  v.className = 'v';
+  v.textContent = text;
+  c.append(k, v);
+  if (detail) {
+    const d = document.createElement('div');
+    d.className = 'd';
+    d.textContent = detail;
+    c.append(d);
+  }
+  return c;
+}
+async function loop() {
+  try {
+    const res = await fetch('api/status');
+    if (!res.ok) throw new Error(res.status);
+    const s = await res.json();
+    window.adminStatus(s);
+    document.getElementById('cards').replaceChildren(
+      card('Telegram', s.telegram.state, s.telegram.username && '@' + s.telegram.username),
+      card('WhatsApp', s.state, s.state === 'open' ? s.me : s.state === 'qr' ? 'Inquadra il QR nella pagina WhatsApp' : ''),
+      card('Chat web', s.web && s.web.state),
+      card('Database', s.database ? 'open' : 'error', s.database ? 'Messaggi registrati' : 'I messaggi non vengono salvati'),
+    );
+  } catch {
+    document.getElementById('cards').replaceChildren(card('Interfaccia', 'error', 'Non raggiungibile: nuovo tentativo…'));
+  }
+  setTimeout(loop, 5000);
+}
+loop();
+</script>
+</body>
+</html>

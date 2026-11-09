@@ -30,7 +30,7 @@ die() { echo "bao: $*" >&2; exit 1; }
 # docker compose per i soli comandi su OpenBao: le variabili obbligatorie dello stack (lette da
 # OpenBao, quindi non ancora disponibili) ricevono un segnaposto che non viene usato.
 dc_bao() {
-  ACME_EMAIL="${ACME_EMAIL:-unused}" DASHBOARD_BASIC_AUTH="${DASHBOARD_BASIC_AUTH:-unused}" docker compose "$@"
+  PUBLIC_HOST="${PUBLIC_HOST:-unused}" ACME_EMAIL="${ACME_EMAIL:-unused}" docker compose "$@"
 }
 
 container() {

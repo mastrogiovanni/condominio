@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 KV = "condominio"
 
 # Variabili che servono a Docker stesso (interpolate in compose.yaml da scripts/bao)
-COMPOSE_KEYS = {"PUBLIC_HOST", "ACME_EMAIL", "DASHBOARD_BASIC_AUTH", "DASHBOARD_PORT", "POSTGRES_PASSWORD",
+COMPOSE_KEYS = {"PUBLIC_HOST", "ACME_EMAIL", "DASHBOARD_PORT", "POSTGRES_PASSWORD",
                 "COMPOSE_PROFILES", "BAO_PORT", "BAO_FILES_OWNER"}
 LLM_KEYS = {"PI_PROVIDER", "PI_MODEL", "PI_ENV_PASSTHROUGH", "PI_TIMEOUT", "PI_IDLE_TIMEOUT", "PI_MAX_PROCESSES"}
 TELEGRAM_KEYS = {"BOT_API_KEY", "ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS"}
@@ -56,7 +56,13 @@ BAO_ROLE=mcp
 """
 
 
+# Non più usate: non vanno importate (l'amministrazione non è più pubblicata con password su /admin)
+OBSOLETE_KEYS = {"DASHBOARD_BASIC_AUTH", "DASHBOARD_HOST"}
+
+
 def path_for(key: str, from_mcp: bool = False) -> str | None:
+    if key in OBSOLETE_KEYS:
+        return None
     if key.startswith("BAO_") and key not in COMPOSE_KEYS:
         return None  # riferimenti a OpenBao stesso
     if key == "DATABASE_URL":

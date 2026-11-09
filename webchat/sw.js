@@ -16,8 +16,7 @@ self.addEventListener('activate', (event) => {
 });
 
 // Prima la rete (così un aggiornamento arriva subito), la cache solo se offline.
-// Solo i file dell'app: il resto del sito (es. /admin/, con la sua password) passa direttamente al
-// browser, altrimenti la finestra di login non compare.
+// Solo i file dell'app: il resto del sito passa direttamente al browser.
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== location.origin || !SHELL.includes(url.pathname)) return;

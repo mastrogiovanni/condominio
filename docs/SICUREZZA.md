@@ -66,10 +66,10 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
   conservarli: al momento nulla viene cancellato automaticamente.
 - **L'interfaccia di amministrazione non ha un login suo.** Mostra le conversazioni e il QR di
   collegamento, e permette di cancellare l'identità o i messaggi di una chat (solo richieste `DELETE`
-  dalla stessa origine, contro il CSRF): su internet è raggiungibile solo da `/admin/` tramite Traefik, con la password di
-  `DASHBOARD_BASIC_AUTH` (senza, `docker compose` non parte). La porta diretta `DASHBOARD_PORT` resta
-  solo su `127.0.0.1`: non cambiare il binding. Scegliere una password lunga: Traefik non limita i
-  tentativi.
+  dalla stessa origine, contro il CSRF). Per questo **non è pubblicata su internet**: Traefik instrada
+  solo la chat web, e la porta `DASHBOARD_PORT` è legata a `127.0.0.1`, quindi la raggiunge solo chi è
+  su questo computer (da remoto: tunnel SSH). Non cambiare il binding e non aggiungere etichette Traefik
+  al servizio `core`.
 - **Il volume `whatsapp-auth` equivale all'accesso al numero**: chi lo possiede può leggere e inviare
   messaggi a nome di quel numero.
 - **Le barriere di Pi sono dentro Pi** (`guard.ts`). Con Docker il processo gira in un container senza
@@ -134,13 +134,12 @@ catalogo `openbao/variabili.example.env`. Le variabili impostate in `compose.yam
 | `OUT_MAX_ATTEMPTS` | 50 | Tentativi di consegna falliti (con attesa crescente fino a 5 minuti) prima che un bot rinunci; finché il canale è scollegato non si consumano |
 | `WEBCHAT_DATA_DIR` | `.pi-agent/webchat` | Conversazioni della chat web (con Docker: volume `webchat-data`) |
 | `POSTGRES_PASSWORD` | valore in `compose.yaml` | Va impostata prima del primo avvio; il database non ha porte pubblicate. Usare un valore casuale: `OutputFilter` lo cancella da ogni risposta |
-| `DASHBOARD_PORT` | 8088 | Porta dell'interfaccia web |
+| `DASHBOARD_PORT` | 8088 | Porta dell'interfaccia di amministrazione, solo su `127.0.0.1` |
 | `WEBCHAT_ENABLED` | `true` | `false` spegne la chat web |
 | `WEBCHAT_PORT` | 8089 | Porta della chat web (con Docker è raggiungibile solo da Traefik) |
 | `WEBCHAT_TRUST_PROXY` | `false` (`true` in `compose.yaml`) | Legge l'IP del client da `X-Forwarded-For`: solo dietro un proxy |
-| `PUBLIC_HOST` | `mastrogiovanni.ddns.net` | Nome pubblicato da Traefik |
+| `PUBLIC_HOST` | — (obbligatoria) | Nome pubblicato da Traefik per la chat web |
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
-| `DASHBOARD_BASIC_AUTH` | — (obbligatoria) | `utente:hash-bcrypt` per `/admin/` (OpenBao, percorso `compose`) |
 | `WEBCHAT_ACCESS_CODE` | obbligatoria | Codice di 5 caratteri (A-Z, 0-9) chiesto nella pagina di login della chat web; senza un valore valido la chat non si avvia; cambiarlo invalida i cookie emessi |
 | `WEBCHAT_SECRET` | generato in `WEBCHAT_DATA_DIR/secret` | Chiave che firma i cookie della chat web |
 | `RATE_LIMIT_MESSAGES` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_DAILY` | 6 / 60 / 100 | Limiti per utente |
