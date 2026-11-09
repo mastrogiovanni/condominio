@@ -140,7 +140,8 @@ il server come sottoprocesso.
 > dichiararsi un altro condomino, se ne conosce nome e condominio. Tenere quindi stretti gli
 > elenchi `WHATSAPP_ALLOWED_SENDERS` / `ALLOWED_USER_IDS`.
 
-L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata o tentativi esauriti):
+L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata o tentativi esauriti)
+c'è il pulsante **Cancella identità** nel dettaglio della sessione (`/admin/sessioni`), oppure:
 
 ```bash
 docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.json

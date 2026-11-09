@@ -228,7 +228,7 @@ async def run():
 
     reaper = asyncio.create_task(pool.reap_idle())
     web_runner = await dashboard.start(store, lambda: dashboard_status(bus, store), DASHBOARD_PORT,
-                                       os.path.join(pi_harness.PI_AGENT_DIR, "sessions"))
+                                       os.path.join(pi_harness.PI_AGENT_DIR, "sessions"), pool)
     await bus.subscribe_receipts(core.on_receipt)
     sub = await bus.pull(IN_STREAM, f"{IN_PREFIX}.*", durable="core", max_ack_pending=CONCURRENCY * 2)
     log.info("🤖 Core avviato (modello: %s, documenti: %s, portale CedHouse: %s, canali: %s, "
