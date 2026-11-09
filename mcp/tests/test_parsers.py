@@ -103,7 +103,8 @@ def test_doc_tree_and_list():
     tree_html = """<textarea id='txt_folderjsondata'>[{"id":"F1","text":"Detrazione (2)","parent_id":null,
       "level":"0","path":"\\/Detrazione\\/","numdocs":2,"numdocsPermessi":2}]</textarea>"""
     tree = P.parse_doc_tree(tree_html)
-    assert tree == [{"id": "F1", "nome": "Detrazione", "percorso": "/Detrazione/", "padre": None, "numero_documenti": 2}]
+    assert tree == [{"id": "F1", "nome": "Detrazione", "percorso": "/Detrazione/", "padre": None, "livello": 0,
+                     "numero_documenti": 2}]
 
     list_html = """
     <div class="card border-bottom border-left-primary my-auto"><div class='card-header my-auto'>
@@ -171,3 +172,38 @@ def test_extract_emails_from_contatti():
     assert P.extract_emails(contatti) == ["Mario.Rossi@Example.it", "altro_1@posta.example.com"]
     assert P.extract_emails("06 1234567") == []
     assert P.extract_emails(None) == []
+
+
+NESTED_TREE_HTML = r"""<textarea id='txt_folderjsondata' style="visibility:hidden">[
+  {"id":"V1","text":"Verbali Assemblea","parent_id":null,"level":"0","path":"\/Verbali\/","numdocs":0,
+   "docs":"[{\"id\":\"d1\"}]",
+   "children":[{"id":"V2","text":"Verbale assemblea del 25 Giugno 2020  (3)","parent_id":"V1","level":"1",
+                "numdocs":3,"docs":[{"id":"d2","tags":[]}],"children":[]}]},
+  {"id":"C1","text":"Circolari (1)","parent_id":null,"level":"0","numdocs":1,"children":[
+    {"id":"C2","text":"2020","parent_id":"C1","children":[{"id":"C3","text":"Avviso (2)","parent_id":"C2","numdocs":2}]}]}
+]</textarea><script>var x = JSON.parse($('#txt_folderjsondata').val());</script>"""
+
+
+def test_doc_tree_nested_children_and_docs():
+    # Come sul portale: sottocartelle in "children" e "docs" con array annidati, quindi "}]" compare
+    # molto prima della fine del JSON (prima il parser tagliava lì e json.loads falliva).
+    tree = P.parse_doc_tree(NESTED_TREE_HTML)
+    assert [(f["id"], f["nome"], f["padre"], f["livello"]) for f in tree] == [
+        ("V1", "Verbali Assemblea", None, 0),
+        ("V2", "Verbale assemblea del 25 Giugno 2020", "V1", 1),
+        ("C1", "Circolari", None, 0),
+        ("C2", "2020", "C1", 1),
+        ("C3", "Avviso", "C2", 2),
+    ]
+    assert tree[1]["numero_documenti"] == 3
+    assert [f["id"] for f in P.folder_with_descendants(tree, [tree[2]])] == ["C1", "C2", "C3"]
+    assert [f["id"] for f in P.folder_with_descendants(tree, [tree[1]])] == ["V2"]
+
+
+def test_doc_tree_without_textarea():
+    # Ripieghi: JSON in un attributo value=... oppure direttamente nella pagina
+    value_html = """<input value='[{"id":"A","children":[{"id":"B","children":[]}]}]'>"""
+    assert [f["id"] for f in P.parse_doc_tree(value_html)] == ["A", "B"]
+    inline_js = 'var t = [{"id":"A","children":[{"id":"B"}]}]; var y = [1];'
+    assert [f["id"] for f in P.parse_doc_tree(inline_js)] == ["A", "B"]
+    assert P.parse_doc_tree("<html>niente</html>") == []

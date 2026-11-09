@@ -205,9 +205,10 @@ async def _all_docs(c: CedHouseClient, cartella: str | None = None) -> list[dict
         sel = [f for f in tree if _name_matches(cartella, f["nome"]) or f["id"].lower() == cartella.lower()]
         if not sel:
             raise CedHouseError(
-                f"Cartella '{cartella}' non trovata. Disponibili: " + ", ".join(f["nome"] for f in tree)
+                f"Cartella '{cartella}' non trovata. Disponibili: "
+                + ", ".join(f["nome"] for f in tree if not f.get("padre"))
             )
-        tree = sel
+        tree = P.folder_with_descendants(tree, sel)
     docs = []
     for f in tree:
         docs.extend(await c.doc_folder(f))
@@ -469,7 +470,9 @@ async def estratto_rate_pdf(
 @mcp.tool(annotations=READ_ONLY)
 async def elenca_cartelle_documenti(condominio: CondominioArg = None) -> dict:
     """Cartelle dell'archivio documenti del condominio (es. Circolari, Convocazioni e Verbali
-    Assemblea, Detrazioni, Regolamento di Condominio, Assicurazione, C.U.) con il numero di documenti."""
+    Assemblea, Detrazioni, Regolamento di Condominio, Assicurazione, C.U.) con il numero di documenti.
+    Le sottocartelle hanno `padre` (id della cartella madre) e `livello` > 0: elenca_documenti e
+    cerca_documenti su una cartella includono anche le sue sottocartelle."""
     c = client()
     try:
         async with c.lock:
@@ -588,7 +591,7 @@ async def ultima_detrazione_fiscale(
         async with c.lock:
             cond = await c.use_condominio(_cond(condominio))
             tree = await c.doc_tree()
-            folders = [f for f in tree if "detraz" in P.normalize_name(f["nome"])]
+            folders = P.folder_with_descendants(tree, [f for f in tree if "detraz" in P.normalize_name(f["nome"])])
             if not folders:
                 raise CedHouseError("Nel condominio non c'è una cartella di detrazioni fiscali.")
             docs = []
@@ -651,7 +654,7 @@ async def regolamento_condominio(
         async with c.lock:
             cond = await c.use_condominio(_cond(condominio))
             tree = await c.doc_tree()
-            folders = [f for f in tree if "regolament" in P.normalize_name(f["nome"])]
+            folders = P.folder_with_descendants(tree, [f for f in tree if "regolament" in P.normalize_name(f["nome"])])
             docs: list[dict] = []
             for f in folders:
                 docs.extend(await c.doc_folder(f))
