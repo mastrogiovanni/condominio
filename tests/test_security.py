@@ -114,5 +114,48 @@ class TestSecurity(unittest.TestCase):
         importlib.reload(bot)
 
 
+class TestOpenRouterZdr(unittest.TestCase):
+    """SECURITY.md: le richieste a OpenRouter vanno solo a endpoint Zero Data Retention."""
+
+    def _models(self, d):
+        import json
+        with open(os.path.join(d, "models.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_crea_models_json(self):
+        import tempfile
+        from pi_harness import ensure_openrouter_zdr
+        with tempfile.TemporaryDirectory() as d:
+            ensure_openrouter_zdr(d)
+            routing = self._models(d)["providers"]["openrouter"]["compat"]["openRouterRouting"]
+        self.assertEqual(routing, {"zdr": True, "data_collection": "deny"})
+
+    def test_conserva_il_resto_e_corregge_valori(self):
+        import json
+        import tempfile
+        from pi_harness import ensure_openrouter_zdr
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "models.json"), "w", encoding="utf-8") as f:
+                json.dump({"providers": {
+                    "ollama": {"baseUrl": "http://localhost:11434/v1", "models": [{"id": "x"}]},
+                    "openrouter": {"compat": {"openRouterRouting": {
+                        "zdr": False, "data_collection": "allow", "order": ["google-vertex"]}}},
+                }}, f)
+            ensure_openrouter_zdr(d)
+            cfg = self._models(d)
+        self.assertEqual(cfg["providers"]["ollama"]["models"], [{"id": "x"}])
+        self.assertEqual(cfg["providers"]["openrouter"]["compat"]["openRouterRouting"],
+                         {"zdr": True, "data_collection": "deny", "order": ["google-vertex"]})
+
+    def test_json_non_valido(self):
+        import tempfile
+        from pi_harness import ensure_openrouter_zdr
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "models.json"), "w", encoding="utf-8") as f:
+                f.write("{ non json")
+            with self.assertRaises(RuntimeError):
+                ensure_openrouter_zdr(d)
+
+
 if __name__ == "__main__":
     unittest.main()
