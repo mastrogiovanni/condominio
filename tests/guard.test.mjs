@@ -17,7 +17,8 @@ const guard = await jiti.import(path.join(ROOT, "harness/guard.ts"));
 
 const tools = {}, handlers = {};
 guard.default({ registerTool: (t) => (tools[t.name] = t), on: (e, h) => (handlers[e] = h) });
-const ctx = { cwd: path.join(ROOT, "documenti") };
+// Documenti di prova (tests/fixtures/documenti), non quelli veri in documenti/
+const ctx = { cwd: process.env.CONDOMINIO_DOCS_DIR };
 const toolCall = (toolName, input) => handlers.tool_call({ toolName, input }, ctx);
 const run = async (name, params) => (await tools[name].execute("t", params)).content[0].text;
 
