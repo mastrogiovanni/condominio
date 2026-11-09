@@ -18,9 +18,11 @@ Telegram/WhatsApp/web ──► bot_*.py ──► coda ──► core.py + secu
 
 ## Strati
 
-Strato 0, `compose.yaml`: ogni bot ha il suo container e riceve **solo** le variabili del proprio
-canale (token Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali
-CedHouse e Gestendo e password del database arrivano solo al core; il database è raggiungibile solo dal core.
+Strato 0, `compose.yaml` e OpenBao ([OPENBAO.md](OPENBAO.md)): ogni bot ha il suo container e,
+con il proprio AppRole, può leggere da OpenBao **solo** i percorsi del proprio canale (token
+Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali CedHouse e
+Gestendo arrivano solo al core; i segreti non compaiono nella configurazione dei container
+(`docker inspect`) e ogni lettura finisce nel registro di audit di OpenBao; il database è raggiungibile solo dal core.
 Le credenziali IMAP (`email.toml`) arrivano solo al container `email`, come secret in sola
 lettura; il servizio crea bozze e non invia posta. NATS non ha porte pubblicate. Il core non si fida di ciò che arriva dalla coda: messaggi malformati
 o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono scartati.
@@ -106,7 +108,10 @@ chiamato con input malevoli: il modello va considerato non fidato.
 ./tests/run.sh   # test deterministici, nessuna chiamata al modello
 ```
 
-## Variabili di configurazione (`.env`)
+## Variabili di configurazione
+
+Stanno in OpenBao, divise per percorso: vedi [OPENBAO.md](OPENBAO.md#percorsi-e-chi-li-legge) e il
+catalogo `openbao/variabili.example.env`. Le variabili impostate in `compose.yaml` hanno la precedenza.
 
 | Variabile | Default | Descrizione |
 |---|---|---|
@@ -133,7 +138,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `WEBCHAT_TRUST_PROXY` | `false` (`true` in `compose.yaml`) | Legge l'IP del client da `X-Forwarded-For`: solo dietro un proxy |
 | `PUBLIC_HOST` | `mastrogiovanni.ddns.net` | Nome pubblicato da Traefik |
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
-| `DASHBOARD_BASIC_AUTH` | — (obbligatoria) | `utente:hash-bcrypt` per `/admin/`, tra apici singoli in `.env` |
+| `DASHBOARD_BASIC_AUTH` | — (obbligatoria) | `utente:hash-bcrypt` per `/admin/` (OpenBao, percorso `compose`) |
 | `WEBCHAT_ACCESS_CODE` | obbligatoria | Codice di 5 caratteri (A-Z, 0-9) chiesto nella pagina di login della chat web; senza un valore valido la chat non si avvia; cambiarlo invalida i cookie emessi |
 | `WEBCHAT_SECRET` | generato in `WEBCHAT_DATA_DIR/secret` | Chiave che firma i cookie della chat web |
 | `RATE_LIMIT_MESSAGES` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_DAILY` | 6 / 60 / 100 | Limiti per utente |
