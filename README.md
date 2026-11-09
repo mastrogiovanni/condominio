@@ -1,8 +1,8 @@
 # Assistente del Condominio
 
 Due bot, uno su Telegram e uno su WhatsApp, e una chat web installabile sul telefono rispondono alle
-domande dei condomini consultando i documenti in `documenti/`, con la stessa logica. Un'interfaccia web mostra lo stato dei bot, il QR
-per collegare WhatsApp e i messaggi ricevuti con l'analisi e la risposta.
+domande dei condomini consultando i documenti in `documenti/`, con la stessa logica. Un'interfaccia di amministrazione (solo locale) mostra lo stato dei bot,
+il QR per collegare WhatsApp, le conversazioni e il dettaglio tecnico di ogni risposta.
 
 ## Architettura
 
@@ -63,7 +63,7 @@ Per cambiare un valore: `scripts/bao set <percorso> CHIAVE=valore` (o l'interfac
 "in OpenBao" indica il percorso tra parentesi (es. `telegram`).
 
 Vengono avviati `openbao`, `nats`, `db`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
-<http://127.0.0.1:8088> e inquadra il QR (**Impostazioni → Dispositivi collegati →
+<http://127.0.0.1:8088/whatsapp> e inquadra il QR (**Impostazioni → Dispositivi collegati →
 Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non serve rifarlo.
 
 ## Pubblicazione su internet

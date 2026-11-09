@@ -1,0 +1,70 @@
+/* Stile comune dell'interfaccia di amministrazione: colori, menu a sinistra, impaginazione. */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f4; --panel: #ffffff; --ink: #1c2321; --muted: #5f6b67; --line: #dfe3e0;
+  --accent: #0b7a5b; --accent-soft: #e0f2ec; --warn: #8a5a00; --warn-soft: #fbf0d9;
+  --err: #a8321f; --err-soft: #fae6e2; --bubble: #eef0ee; --tool: #eef1f8; --tool-ink: #34508a;
+  --code: #f7f8f7; --side: #ffffff;
+  --side-w: 224px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141817; --panel: #1d2221; --ink: #e8ecea; --muted: #9aa5a1; --line: #2f3634;
+    --accent: #4cc9a4; --accent-soft: #17352c; --warn: #e7b95c; --warn-soft: #3a2f15;
+    --err: #f08d7b; --err-soft: #3d1f1a; --bubble: #272d2b; --tool: #1f2636; --tool-ink: #9db6ec;
+    --code: #171b1a; --side: #1a1f1e;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+[hidden] { display: none !important; }
+a { color: var(--accent); }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+
+/* --- Impaginazione: menu fisso a sinistra, contenuto a destra --- */
+.app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); min-height: 100vh; }
+.side { position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--side);
+        border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 16px 12px; gap: 18px; }
+.side .brand { display: flex; gap: 10px; align-items: center; padding: 2px 6px; color: var(--ink); text-decoration: none; }
+.side .brand .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: var(--panel);
+                     display: grid; place-items: center; font-weight: 700; flex: none; }
+.side .brand b { font-size: 14.5px; line-height: 1.25; font-weight: 650; }
+.side nav { display: flex; flex-direction: column; gap: 2px; }
+.side nav a { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 8px; color: var(--muted);
+              text-decoration: none; font-size: 14.5px; font-weight: 550; }
+.side nav a svg { width: 18px; height: 18px; flex: none; }
+.side nav a:hover { background: var(--bg); color: var(--ink); }
+.side nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+.side .status { margin-top: auto; border-top: 1px solid var(--line); padding: 12px 6px 0; font-size: 12.5px; color: var(--muted);
+                display: flex; flex-direction: column; gap: 4px; }
+.side .status .row { display: flex; align-items: center; gap: 8px; }
+.side .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+.side .status .dot.on { background: var(--accent); }
+.side .status .dot.warn { background: var(--warn); }
+.side .status .dot.err { background: var(--err); }
+.side .status .row span:last-child { margin-left: auto; }
+
+.content { min-width: 0; }
+.page { max-width: 900px; margin: 0 auto; padding: 28px 24px 48px; }
+.page-title { margin: 0 0 4px; font-size: 22px; font-weight: 650; }
+.page-sub { margin: 0 0 22px; color: var(--muted); }
+
+/* Pagine con elenco a sinistra del contenuto (Conversazioni, Dettaglio sessioni) */
+.layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); min-height: 100vh; }
+.layout > aside { border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto;
+                  position: sticky; top: 0; height: 100vh; }
+
+@media (max-width: 900px) {
+  .app { grid-template-columns: 1fr; }
+  .side { position: sticky; z-index: 5; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center;
+          padding: 8px 12px; gap: 8px 14px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .side .brand b { display: none; }
+  .side nav { flex-direction: row; flex-wrap: wrap; }
+  .side nav a { padding: 6px 9px; font-size: 13.5px; }
+  .side nav a svg { display: none; }
+  .side .status { display: none; }
+  .layout { grid-template-columns: 1fr; }
+  .layout > aside { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .page { padding: 20px 16px 40px; }
+}

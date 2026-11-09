@@ -3,37 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sessioni · Assistente del Condominio</title>
+<title>Dettaglio sessioni · Assistente del Condominio</title>
+<link rel="stylesheet" href="admin.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    --bg: #f5f6f4; --panel: #ffffff; --ink: #1c2321; --muted: #5f6b67; --line: #dfe3e0;
-    --accent: #0b7a5b; --accent-soft: #e0f2ec; --warn: #8a5a00; --warn-soft: #fbf0d9;
-    --err: #a8321f; --err-soft: #fae6e2; --bubble: #eef0ee; --tool: #eef1f8; --tool-ink: #34508a;
-    --code: #f7f8f7;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #141817; --panel: #1d2221; --ink: #e8ecea; --muted: #9aa5a1; --line: #2f3634;
-      --accent: #4cc9a4; --accent-soft: #17352c; --warn: #e7b95c; --warn-soft: #3a2f15;
-      --err: #f08d7b; --err-soft: #3d1f1a; --bubble: #272d2b; --tool: #1f2636; --tool-ink: #9db6ec;
-      --code: #171b1a;
-    }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  [hidden] { display: none !important; }
-  a { color: var(--accent); }
-  header { background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
-  .bar { padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
-  h1 { font-size: 17px; margin: 0; font-weight: 650; }
-  .bar nav { margin-left: auto; font-size: 14px; }
 
-  .layout { display: grid; grid-template-columns: 330px 1fr; min-height: calc(100vh - 50px); }
-  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } aside { max-height: 40vh; } }
-  aside { border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto;
-          position: sticky; top: 50px; height: calc(100vh - 50px); }
   .search { padding: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
   .search input { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px;
                   background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; }
@@ -89,7 +62,7 @@
                font-variant-numeric: tabular-nums; margin-bottom: 6px; }
   .step-meta .model { color: var(--ink); font-weight: 600; }
   .step-meta .cost { color: var(--ink); font-weight: 600; }
-  .chip { font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 0 8px; background: var(--bubble); color: var(--muted); }
+  .chip { white-space: nowrap; font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 0 8px; background: var(--bubble); color: var(--muted); }
   .chip.ok { background: var(--accent-soft); color: var(--accent); }
   .chip.err { background: var(--err-soft); color: var(--err); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
@@ -115,11 +88,6 @@
   .sys { color: var(--muted); font-size: 12.5px; text-align: center; margin: 8px 0 16px; }
   .sys code { font-size: 12px; }
   img.tool-img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
-  nav.menu { display: flex; gap: 4px; }
-  nav.menu a { padding: 5px 12px; border-radius: 7px; color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 550; }
-  nav.menu a:hover { background: var(--bg); color: var(--ink); }
-  nav.menu a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
-  .bar nav.menu { margin-left: 0; }
   .ident { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
            display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 14px; }
   .ident .who { font-weight: 600; }
@@ -134,14 +102,10 @@
   .notice.err { background: var(--err-soft); color: var(--err); }
 </style>
 </head>
-<body>
-<header>
-  <div class="bar">
-    <h1>Assistente del Condominio</h1>
-    <nav class="menu"><a href="./">Pannello</a><a href="sessioni" aria-current="page">Sessioni</a><a href="conversazioni">Conversazioni</a></nav>
-  </div>
-</header>
-<div class="layout">
+<body data-page="sessioni">
+<div class="app">
+<aside class="side" id="side"></aside>
+<div class="layout content">
   <aside>
     <div class="search">
       <input id="q" type="search" placeholder="Filtra per chat, modello o testo…" autocomplete="off">
@@ -149,9 +113,10 @@
     </div>
     <div id="list"></div>
   </aside>
-  <main><div class="wrap" id="detail"><div class="empty">Seleziona una sessione a sinistra.</div></div></main>
+  <main><div class="wrap" id="detail"><div class="empty">Seleziona una sessione dall'elenco.</div></div></main>
 </div>
-
+</div>
+<script src="admin.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 // Mai innerHTML: le sessioni contengono testo scritto da estranei e restituito dagli strumenti
@@ -468,7 +433,7 @@ function renderDetail(chat, file, data) {
     stat('Richieste', fmtInt(s.user_messages), s.user_messages ? `media ${fmtCost(s.cost / s.user_messages)} a richiesta` : ''),
     stat('Strumenti', fmtInt(s.tool_calls), s.tool_errors ? `${s.tool_errors} con errore` : 'nessun errore'),
     stat('Errori del modello', fmtInt(s.errors)),
-    stat('Periodo', fmtDate(s.started), `fino a ${fmtDate(s.updated)}${dur != null ? ` · ${fmtDur(dur)}` : ''}`),
+    stat('Periodo', fmtDur(dur) || '—', `dal ${fmtDate(s.started)} al ${fmtDate(s.updated)}`),
   );
 
   const nodes = [title, ...notes, identityBox(chat, data.identity, data.can_clear), stats, costTable(entries),
@@ -512,7 +477,7 @@ function fromHash() {
   renderList();
   if (selected) { window.scrollTo(0, 0); refreshDetail(true); }
   else $('detail').replaceChildren(...(pending ? [el('div', 'notice ' + (pending.ok ? 'ok' : 'err'), pending.text)] : []),
-                                   el('div', 'empty', 'Seleziona una sessione a sinistra.'));
+                                   el('div', 'empty', 'Seleziona una sessione dall'elenco.'));
 }
 
 $('q').addEventListener('input', renderList);

@@ -220,15 +220,17 @@ All responses carry a strict CSP, `X-Content-Type-Options: nosniff` and `Referre
 
 ### Admin dashboard (`core`, port 8080; only `http://127.0.0.1:8088/`, not exposed on the internet)
 
-A menu links the three pages (main page, sessions, conversations). Read-only except the two `DELETE`
-calls below; every JSON response has `Cache-Control: no-store`.
+Pages share `web/admin.css` and `web/admin.js` (left menu: Home, WhatsApp, Conversazioni, Dettaglio
+sessioni; channel status at the bottom). Read-only except the two `DELETE` calls below; every JSON
+response has `Cache-Control: no-store`.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/` | `web/index.html`: channel status, WhatsApp QR, latest messages |
+| GET | `/` | `web/home.html`: explanations, channel status |
+| GET | `/whatsapp` | `web/whatsapp.html`: WhatsApp QR panel or linked state, nothing else |
+| GET | `/admin.css`, `/admin.js` | Shared style and menu (only these two names) |
 | GET | `/api/status` | `{"state", "qr", "me", "allowlist_configured"` (WhatsApp)`, "telegram": {"state","username"}, "web": {"state"}, "database": bool}`; a channel whose KV entry has expired reports `"disabled"` |
-| GET | `/api/messages` | Last 200 rows of the `messages` table (all columns) |
-| GET | `/sessioni` | `web/sessions.html`: Pi session inspector |
+| GET | `/sessioni` | `web/sessions.html`: Dettaglio sessioni, Pi session inspector |
 | GET | `/api/sessions` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost"}]`, newest first |
 | GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries], "identity": {"soggetto","condominio","tentativi","data"} \| null, "can_clear": bool}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
 | GET | `/conversazioni` | `web/conversations.html`: the same sessions as plain text, resident ↔ bot |

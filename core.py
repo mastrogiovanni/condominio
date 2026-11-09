@@ -227,7 +227,7 @@ async def run():
     core = Core(store, bus, pool, RateLimiter(), OutputFilter(pi_harness.PROJECT_DIR))
 
     reaper = asyncio.create_task(pool.reap_idle())
-    web_runner = await dashboard.start(store, lambda: dashboard_status(bus, store), DASHBOARD_PORT,
+    web_runner = await dashboard.start(lambda: dashboard_status(bus, store), DASHBOARD_PORT,
                                        os.path.join(pi_harness.PI_AGENT_DIR, "sessions"), pool)
     await bus.subscribe_receipts(core.on_receipt)
     sub = await bus.pull(IN_STREAM, f"{IN_PREFIX}.*", durable="core", max_ack_pending=CONCURRENCY * 2)

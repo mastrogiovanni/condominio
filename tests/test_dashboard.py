@@ -143,7 +143,7 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
 
     async def _client(self, pool):
         from aiohttp.test_utils import TestClient, TestServer
-        client = TestClient(TestServer(dashboard.build_app(None, lambda: {}, self.dir, pool)))
+        client = TestClient(TestServer(dashboard.build_app(lambda: {}, self.dir, pool)))
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
@@ -174,8 +174,11 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["can_clear"])
         conv = await (await client.get("/api/conversations/chat-web-abc/a.jsonl")).json()
         self.assertEqual(conv["messages"][0]["text"], "Quanto devo pagare?")
-        for page in ("/", "/sessioni", "/conversazioni"):
+        for page in ("/", "/whatsapp", "/sessioni", "/conversazioni", "/admin.css", "/admin.js"):
             self.assertEqual((await client.get(page)).status, 200, page)
+        for missing in ("/api/messages", "/home.html", "/dashboard.py", "/admin.html"):
+            self.assertEqual((await client.get(missing)).status, 404, missing)
+        self.assertIn("text/css", (await client.get("/admin.css")).headers["Content-Type"])
 
 
 class ExclusiveTest(unittest.IsolatedAsyncioTestCase):

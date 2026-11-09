@@ -110,12 +110,6 @@ class Store:
             "UPDATE messages SET delivered_at = CASE WHEN $2::text IS NULL THEN now() END, "
             "delivery_error = $2 WHERE msg_id = $1", msg_id, error)
 
-    async def latest(self, limit: int) -> list[dict]:
-        if self.pool is None:
-            return []
-        rows = await self.pool.fetch("SELECT * FROM messages ORDER BY id DESC LIMIT $1", limit)
-        return [dict(r) for r in rows]
-
     async def close(self):
         if self.pool is not None:
             await self.pool.close()
