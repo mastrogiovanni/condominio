@@ -15,8 +15,8 @@ talks to the others **only through NATS JetStream**. Payloads are documented in
                                  ┌───┴────┐
                                  │traefik │  :80 → :443
                                  └─┬────┬─┘
-                    Host /         │    │  Host /admin/* (basic auth, prefix stripped)
-                                   ▼    ▼
+                    Host / only    │       admin dashboard: 127.0.0.1:8088 only, not routed
+                                   ▼
  Telegram API ◄──► ┌─────────┐   ┌─────┐   ┌──────────────────────────────┐
                    │telegram │   │ web │   │ core                         │
  WhatsApp     ◄──► ├─────────┤   │:8081│   │  core.py ── dashboard :8080  │
@@ -63,7 +63,7 @@ point causes redelivery, not loss or a second call to Pi.
 | Reads | KV bucket `condominio_status` (channel status for the dashboard) |
 | Storage | PostgreSQL table `messages`; volume `pi-agent` (Pi sessions in `/data/pi-agent/sessions/chat-<chat_id>/`); `documenti/` mounted read-only |
 | Secrets | LLM provider keys, CedHouse/Gestendo credentials (read from OpenBao at startup, AppRole `core`; see [OPENBAO.md](OPENBAO.md)); `DATABASE_URL` from `compose.yaml` |
-| Port | 8080 internal; published as `127.0.0.1:${DASHBOARD_PORT:-8088}` and via Traefik at `/admin/` |
+| Port | 8080 internal; published only as `127.0.0.1:${DASHBOARD_PORT:-8088}` (no Traefik route) |
 
 Processing per message (`Core.process`): duplicate check → access (decided by the bot) → rate limit
 (first delivery only) → `sanitize_input` → Pi → `OutputFilter` → `store.finish`. Messages that fail
@@ -218,7 +218,7 @@ All `/api/*` calls except `/api/session` and `/api/login` need a valid cookie (o
 SSE events: `event: message` (data = `Message`, `id:` = message id) and `event: typing` (`{"typing": bool}`).
 All responses carry a strict CSP, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
-### Admin dashboard (`core`, port 8080; local `http://127.0.0.1:8088/`, public `https://${PUBLIC_HOST}/admin/` behind basic auth)
+### Admin dashboard (`core`, port 8080; only `http://127.0.0.1:8088/`, not exposed on the internet)
 
 A menu links the three pages (main page, sessions, conversations). Read-only except the two `DELETE`
 calls below; every JSON response has `Cache-Control: no-store`.

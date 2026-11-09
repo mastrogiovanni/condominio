@@ -119,7 +119,7 @@ class TestOpenBao(unittest.TestCase):
             "BOT_API_KEY": "telegram", "ALLOWED_USER_IDS": "telegram", "TELEGRAM_ENABLED": "telegram",
             "WHATSAPP_ALLOWED_SENDERS": "whatsapp", "WEBCHAT_ACCESS_CODE": "webchat", "EMAIL_ENABLED": "email",
             "CEDHOUSE_PASSWORD": "cedhouse", "CEDHOUSE_SOGGETTO": "mcp", "GESTENDO_AMMINISTRATORE": "gestendo",
-            "GESTENDO_SOLA_LETTURA": "mcp", "DASHBOARD_BASIC_AUTH": "compose", "POSTGRES_PASSWORD": "compose",
+            "GESTENDO_SOLA_LETTURA": "mcp", "DASHBOARD_BASIC_AUTH": None, "POSTGRES_PASSWORD": "compose",
             "LOG_LEVEL": "common", "RATE_LIMIT_DAILY": "core", "BAO_ADDR": None,
         }
         for key, expected in cases.items():

@@ -63,27 +63,34 @@ Per cambiare un valore: `scripts/bao set <percorso> CHIAVE=valore` (o l'interfac
 "in OpenBao" indica il percorso tra parentesi (es. `telegram`).
 
 Vengono avviati `openbao`, `nats`, `db`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
-<http://localhost:8088> (o `https://mastrogiovanni.ddns.net/admin/`) e inquadra il QR (**Impostazioni → Dispositivi collegati →
+<http://127.0.0.1:8088> e inquadra il QR (**Impostazioni → Dispositivi collegati →
 Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non serve rifarlo.
 
 ## Pubblicazione su internet
 
-`compose.yaml` avvia anche **Traefik**, che pubblica in HTTPS (certificato Let's Encrypt automatico):
+`compose.yaml` avvia anche **Traefik**, che pubblica in HTTPS (certificato Let's Encrypt automatico)
+**solo la chat web**. L'interfaccia di amministrazione non è su internet:
 
 | Indirizzo | Contenuto | Accesso |
 |---|---|---|
-| `https://mastrogiovanni.ddns.net/` | Chat web dei condomini | codice `WEBCHAT_ACCESS_CODE` |
-| `https://mastrogiovanni.ddns.net/admin/` | Interfaccia di amministrazione | utente e password (`DASHBOARD_BASIC_AUTH`) |
+| `https://PUBLIC_HOST/` | Chat web dei condomini (unica pagina pubblica) | codice `WEBCHAT_ACCESS_CODE` |
+| `http://127.0.0.1:8088/` | Interfaccia di amministrazione | solo da questo computer |
+
+Da un altro computer si usa un tunnel SSH, poi si apre <http://127.0.0.1:8088/> in locale:
+
+```bash
+ssh -N -L 8088:127.0.0.1:8088 utente@server-del-condominio
+```
 
 Prima del primo avvio, in OpenBao (percorso `compose`):
 
 ```bash
-scripts/bao set compose ACME_EMAIL=tu@example.com
-scripts/bao set compose DASHBOARD_BASIC_AUTH   # incollare l'output di: docker run --rm httpd:2.4-alpine htpasswd -nbB admin 'password'
+scripts/bao set compose PUBLIC_HOST=condominio.example.org ACME_EMAIL=tu@example.com
 ```
 
 Il router di casa deve inoltrare le porte **80 e 443** a questo computer (la 80 serve a Let's Encrypt e
-rimanda a HTTPS). Il nome di dominio si cambia con `PUBLIC_HOST`. Traefik occupa le porte 80 e 443:
+rimanda a HTTPS). Il nome di dominio della chat è `PUBLIC_HOST` (OpenBao, percorso `compose`, obbligatorio)
+e deve puntare a questo computer. Traefik occupa le porte 80 e 443:
 non può girare insieme a un altro stack con il suo Traefik sullo stesso computer (es. `nuoto`).
 
 ## Chi riceve risposta
@@ -108,7 +115,7 @@ consente un solo processo in ascolto.
 
 ## Chat web
 
-<https://mastrogiovanni.ddns.net> è un'app (PWA) in stile WhatsApp con un'unica conversazione: quella con il
+`https://PUBLIC_HOST/` è un'app (PWA) in stile WhatsApp con un'unica conversazione: quella con il
 Condominio. Si installa sul telefono come un'app: su Android (e da computer con Chrome o Edge) la pagina
 mostra il pulsante **Installa**; su iPhone e iPad lo stesso pulsante spiega come aggiungerla dal menu
 **Condividi → Aggiungi alla schermata Home**. Chi chiude l'invito non lo rivede per 30 giorni.
@@ -141,7 +148,7 @@ il server come sottoprocesso.
 > elenchi `WHATSAPP_ALLOWED_SENDERS` / `ALLOWED_USER_IDS`.
 
 L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata o tentativi esauriti)
-c'è il pulsante **Cancella identità** nel dettaglio della sessione (`/admin/sessioni`), oppure:
+c'è il pulsante **Cancella identità** nel dettaglio della sessione (<http://127.0.0.1:8088/sessioni>), oppure:
 
 ```bash
 docker compose exec core rm /data/pi-agent/sessions/chat-<id>/identita-portale.json

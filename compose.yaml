@@ -6,13 +6,13 @@
 #   scripts/bao up            (al posto di docker compose up -d)
 #   scripts/bao compose ...   (al posto di docker compose ..., es. scripts/bao compose logs -f core)
 # scripts/bao legge da OpenBao le variabili usate qui sotto (PUBLIC_HOST, ACME_EMAIL,
-# DASHBOARD_BASIC_AUTH, POSTGRES_PASSWORD...); i servizi leggono da soli i propri segreti all'avvio.
+# POSTGRES_PASSWORD...); i servizi leggono da soli i propri segreti all'avvio.
 #
-# Traefik pubblica su https://${PUBLIC_HOST} (default mastrogiovanni.ddns.net), certificato Let's Encrypt:
-#   /        chat web dei condomini (PWA)
-#   /admin/  interfaccia di amministrazione, protetta da password (DASHBOARD_BASIC_AUTH)
+# Traefik pubblica su internet SOLO la chat web dei condomini: https://${PUBLIC_HOST}/ (PWA,
+# certificato Let's Encrypt). L'interfaccia di amministrazione resta su http://127.0.0.1:${DASHBOARD_PORT:-8088}/
+# (solo da questo computer; da un altro: tunnel SSH, vedi README).
 # Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in
-# OpenBao (percorso "compose") ACME_EMAIL e DASHBOARD_BASIC_AUTH (vedi docs/OPENBAO.md).
+# OpenBao (percorso "compose") PUBLIC_HOST e ACME_EMAIL (vedi docs/OPENBAO.md).
 
 # Variabili comuni ai servizi che leggono i segreti da OpenBao
 x-openbao: &openbao-env
@@ -127,8 +127,8 @@ services:
       nats:
         condition: service_healthy
     ports:
-      # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini
-      # (da fuori: https://${PUBLIC_HOST}/admin/, con password)
+      # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini, e permette
+      # di cancellarne identità e messaggi. Non cambiare il binding 127.0.0.1.
       - "127.0.0.1:${DASHBOARD_PORT:-8088}:8080"
     volumes:
       - ./documenti:/app/documenti:ro
@@ -137,23 +137,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    labels:
-      - "traefik.enable=true"
-      # Amministrazione sotto /admin (regola più lunga: ha la precedenza sulla chat)
-      - "traefik.http.routers.condominio-admin.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`) && PathPrefix(`/admin`)"
-      - "traefik.http.routers.condominio-admin.entrypoints=websecure"
-      - "traefik.http.routers.condominio-admin.tls=true"
-      - "traefik.http.routers.condominio-admin.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.condominio-admin.service=condominio-admin"
-      - "traefik.http.routers.condominio-admin.middlewares=condominio-admin-auth,condominio-admin-slash,condominio-admin-strip"
-      - "traefik.http.services.condominio-admin.loadbalancer.server.port=8080"
-      # Utente e hash bcrypt (htpasswd -nB admin), tra apici singoli in .env
-      - "traefik.http.middlewares.condominio-admin-auth.basicauth.users=${DASHBOARD_BASIC_AUTH:?Avvia con scripts/bao (legge DASHBOARD_BASIC_AUTH da OpenBao, vedi docs/OPENBAO.md)}"
-      - "traefik.http.middlewares.condominio-admin-auth.basicauth.removeheader=true"
-      # /admin -> /admin/: le pagine usano indirizzi relativi
-      - "traefik.http.middlewares.condominio-admin-slash.redirectregex.regex=^(https?://[^/]+/admin)$$"
-      - "traefik.http.middlewares.condominio-admin-slash.redirectregex.replacement=$${1}/"
-      - "traefik.http.middlewares.condominio-admin-strip.stripprefix.prefixes=/admin"
+    # Nessuna etichetta Traefik: l'interfaccia di amministrazione non è pubblicata su internet
 
   # I bot leggono da OpenBao solo i percorsi del proprio canale (policy dell'AppRole):
   # niente chiavi LLM né credenziali CedHouse.
@@ -234,7 +218,7 @@ services:
     labels:
       - "traefik.enable=true"
       # Chat web: tutto l'host
-      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:-mastrogiovanni.ddns.net}`)"
+      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:?Avvia con scripts/bao (legge PUBLIC_HOST da OpenBao, vedi docs/OPENBAO.md)}`)"
       - "traefik.http.routers.condominio-chat.entrypoints=websecure"
       - "traefik.http.routers.condominio-chat.tls=true"
       - "traefik.http.routers.condominio-chat.tls.certresolver=letsencrypt"
