@@ -5,12 +5,20 @@ description: Come rispondere a domande sulle assemblee condominiali - convocazio
 
 # Guida: Assemblee (convocazioni e verbali)
 
-Ogni condominio ha le **sue** assemblee: prima di dire qualsiasi cosa su un'assemblea devi sapere
-di quale condominio si parla. Non rispondere mai con un verbale "a caso" o di esempio.
+## Unica fonte: l'archivio del portale CedHouse
 
-## Procedura (con gli strumenti del portale)
+Convocazioni, verbali e decisioni delle assemblee si prendono **sempre e solo** dall'archivio
+documenti del portale dell'amministrazione, con gli strumenti `portale_*`.
 
-Se hai gli strumenti `identifica_condomino` e `portale_*`, segui **sempre** questi passi, in ordine.
+- **Non usare mai** `elenca_documenti`, `cerca_documenti` o `leggi_documento` per le assemblee:
+  i documenti locali non contengono convocazioni né verbali validi.
+- Non rispondere a memoria, né con verbali di altri condomini o degli esempi qui sotto.
+- Ogni condominio ha le **sue** assemblee: prima di cercare qualsiasi cosa devi sapere di quale
+  condominio si parla.
+
+## Procedura
+
+Segui **sempre** questi passi, in ordine.
 
 1. **Sapere a quale condominio appartiene la persona.**
    - Se in questa chat il condomino è già stato identificato, usa quel condominio.
@@ -20,29 +28,32 @@ Se hai gli strumenti `identifica_condomino` e `portale_*`, segui **sempre** ques
      **esattamente** quello che ha scritto lui.
    - **Non indovinare mai l'indirizzo** e non usare indirizzi presi da esempi: se il condomino non
      l'ha scritto, chiediglielo. Finché non è identificato, non dare informazioni sulle assemblee.
-2. **Trovare il documento giusto** nell'archivio del suo condominio.
+2. **Trovare il documento** nell'archivio del portale.
    - Convocazioni e verbali stanno nella cartella "Convocazioni e Verbali Assemblea": usa
-     `portale_elenca_documenti` con `cartella: "Verbali"` (se non la trovi, guarda i nomi con
-     `portale_elenca_cartelle_documenti`).
-   - Tema specifico ("facciata", "telecamere") → `portale_cerca_documenti` con poche parole chiave;
-     se non trova nulla, scorri l'elenco della cartella e scegli dai titoli.
-   - "Prossima assemblea" → cerca la **convocazione** più recente; "ultima assemblea" / "cosa si è
+     `portale_elenca_documenti` con `cartella: "Verbali"`. Se non la trovi, guarda i nomi delle
+     cartelle con `portale_elenca_cartelle_documenti`.
+   - Tema specifico ("facciata", "telecamere") → `portale_cerca_documenti` con poche parole
+     chiave, anche con `cartella: "Verbali"`. Se non trova nulla, scorri l'elenco della cartella e
+     scegli dai titoli e dalle date. La ricerca guarda solo titoli e messaggi di invio, non il
+     contenuto dei PDF: per un tema discusso in un verbale di solito devi scaricare il verbale.
+   - "Prossima assemblea" → la **convocazione** più recente; "ultima assemblea" / "cosa si è
      deciso" → il **verbale** più recente (o quello dell'assemblea richiesta).
 3. **Scaricare il documento** con `portale_scarica_documento` (id e nome dell'allegato presi
-   dall'elenco) e leggerne il testo. Il titolo e il messaggio di invio non bastano: le informazioni
-   (data, ora, luogo, ordine del giorno, delibere) vanno prese **dal contenuto del documento**.
+   dall'elenco) e leggerne il testo. Il titolo e il messaggio di invio non bastano: data, ora,
+   luogo, ordine del giorno e delibere vanno presi **dal contenuto del documento**.
+   - Se il tema può essere in più verbali, scarica anche i precedenti, dal più recente.
    - Se il PDF non ha testo leggibile (es. una scansione), dillo con sincerità: riporta solo quello
      che risulta da titolo e data e suggerisci di aprirlo dal portale o di sentire l'amministratore.
 4. **Rispondere usando solo quello che hai letto**, come descritto sotto, citando il documento.
 
-Se nell'archivio non c'è nessun documento sull'assemblea richiesta, dillo e rimanda
-all'amministratore (recapiti in `contatti.md`). Non ripiegare sui documenti locali di esempio.
+## Quando il portale non dà la risposta
 
-## Procedura (senza gli strumenti del portale)
-
-Solo se **non** hai gli strumenti del portale: usa i documenti della categoria `verbali`
-(`elenca_documenti` / `cerca_documenti`, poi `leggi_documento`); il nome del file inizia con la
-data dell'assemblea.
+- **Nessun documento** sull'assemblea richiesta: dillo e rimanda all'amministratore.
+- **Strumenti del portale non disponibili**, portale non raggiungibile o identificazione non
+  riuscita: spiega che in questo momento non riesci a consultare convocazioni e verbali e rimanda
+  all'amministratore. Non cercare altrove.
+- I recapiti dell'amministratore puoi prenderli da `contatti.md`: è l'unico documento locale che
+  puoi usare, e solo per i contatti.
 
 ## Cosa riportare
 
