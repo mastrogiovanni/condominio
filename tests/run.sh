@@ -9,7 +9,7 @@ echo "== Estensione harness/guard.ts"
 # Il test va eseguito dalla cartella di Pi per risolvere jiti/typebox
 cp tests/guard.test.mjs "$PIDIR/.guard.test.mjs"
 trap 'rm -f "$PIDIR/.guard.test.mjs"' EXIT
-PIDIR="$PIDIR" PROJECT_DIR="$PWD" CONDOMINIO_DOCS_DIR="$PWD/documenti" \
+PIDIR="$PIDIR" PROJECT_DIR="$PWD" CONDOMINIO_DOCS_DIR="$PWD/tests/fixtures/documenti" \
   CONDOMINIO_SKILLS_DIR="$PWD/harness/skills" node "$PIDIR/.guard.test.mjs"
 echo; echo "== Server MCP CedHouse e Gestendo (parser)"
 (cd mcp && uv run pytest -q)
