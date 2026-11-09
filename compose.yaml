@@ -1,13 +1,75 @@
-# Servizi: nats (coda), db, core (Pi), un container per bot (telegram, whatsapp, web), traefik.
+# Servizi: openbao (segreti e configurazione), nats (coda), db, core (Pi), un container per bot
+# (telegram, whatsapp, web), traefik.
 # Facoltativo, con il profilo "email": email (bozze su IMAP; serve il file email.toml).
+#
+# Tutta la configurazione sta in OpenBao (docs/OPENBAO.md): avviare e gestire lo stack con
+#   scripts/bao up            (al posto di docker compose up -d)
+#   scripts/bao compose ...   (al posto di docker compose ..., es. scripts/bao compose logs -f core)
+# scripts/bao legge da OpenBao le variabili usate qui sotto (PUBLIC_HOST, ACME_EMAIL,
+# DASHBOARD_BASIC_AUTH, POSTGRES_PASSWORD...); i servizi leggono da soli i propri segreti all'avvio.
 #
 # Traefik pubblica su https://${PUBLIC_HOST} (default mastrogiovanni.ddns.net), certificato Let's Encrypt:
 #   /        chat web dei condomini (PWA)
 #   /admin/  interfaccia di amministrazione, protetta da password (DASHBOARD_BASIC_AUTH)
-# Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in .env
-# ACME_EMAIL e DASHBOARD_BASIC_AUTH (vedi .env.example).
+# Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in
+# OpenBao (percorso "compose") ACME_EMAIL e DASHBOARD_BASIC_AUTH (vedi docs/OPENBAO.md).
+
+# Variabili comuni ai servizi che leggono i segreti da OpenBao
+x-openbao: &openbao-env
+  BAO_ADDR: http://openbao:8200
+  BAO_ROLE_ID_FILE: /run/secrets/bao_role_id
+  BAO_SECRET_ID_FILE: /run/secrets/bao_secret_id
+
+x-openbao-ready: &openbao-ready
+  condition: service_healthy
 
 services:
+  # Segreti e configurazione. Dati cifrati nel volume openbao-data; interfaccia web e API solo
+  # da questo computer: http://127.0.0.1:8200 (docs/OPENBAO.md spiega come entrare)
+  openbao:
+    image: openbao/openbao:2.7.2
+    restart: unless-stopped
+    command: ["bao", "server", "-config=/etc/openbao/config.hcl"]
+    volumes:
+      - ./openbao/config.hcl:/etc/openbao/config.hcl:ro
+      - openbao-data:/openbao/file
+    ports:
+      - "127.0.0.1:${BAO_PORT:-8200}:8200"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Inizializza OpenBao al primo avvio, lo sblocca (anche dopo un riavvio), crea policy e AppRole
+  # dei servizi. Scrive chiave di sblocco, token root e credenziali AppRole in ./openbao/init e
+  # ./openbao/approle (fuori da git). "healthy" = OpenBao sbloccato e pronto.
+  openbao-init:
+    image: openbao/openbao:2.7.2
+    restart: unless-stopped
+    user: "0:0" # scrive i file per l'utente BAO_FILES_OWNER (default 1000:1000, l'utente "node" dei container)
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_FILES_OWNER: ${BAO_FILES_OWNER:-1000:1000}
+    volumes:
+      - ./openbao/bootstrap.sh:/bootstrap.sh:ro
+      - ./openbao:/bootstrap
+    depends_on:
+      - openbao
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/ready && bao status >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+
   db:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -47,12 +109,19 @@ services:
     restart: unless-stopped
     init: true # raccoglie i processi figli (Pi, server MCP)
     stop_grace_period: 20s
-    env_file: .env # chiavi del provider LLM, CedHouse, limiti...
     environment:
+      <<: *openbao-env # chiavi del provider LLM, CedHouse, Gestendo, limiti... da OpenBao
+      BAO_ROLE: core
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
       DASHBOARD_PORT: "8080" # porta interna: quella esterna è sotto, in "ports"
+    secrets:
+      - source: bao_core_role_id
+        target: bao_role_id
+      - source: bao_core_secret_id
+        target: bao_secret_id
     depends_on:
+      openbao-init: *openbao-ready
       db:
         condition: service_healthy
       nats:
@@ -79,27 +148,31 @@ services:
       - "traefik.http.routers.condominio-admin.middlewares=condominio-admin-auth,condominio-admin-slash,condominio-admin-strip"
       - "traefik.http.services.condominio-admin.loadbalancer.server.port=8080"
       # Utente e hash bcrypt (htpasswd -nB admin), tra apici singoli in .env
-      - "traefik.http.middlewares.condominio-admin-auth.basicauth.users=${DASHBOARD_BASIC_AUTH:?Imposta DASHBOARD_BASIC_AUTH in .env (vedi .env.example)}"
+      - "traefik.http.middlewares.condominio-admin-auth.basicauth.users=${DASHBOARD_BASIC_AUTH:?Avvia con scripts/bao (legge DASHBOARD_BASIC_AUTH da OpenBao, vedi docs/OPENBAO.md)}"
       - "traefik.http.middlewares.condominio-admin-auth.basicauth.removeheader=true"
       # /admin -> /admin/: le pagine usano indirizzi relativi
       - "traefik.http.middlewares.condominio-admin-slash.redirectregex.regex=^(https?://[^/]+/admin)$$"
       - "traefik.http.middlewares.condominio-admin-slash.redirectregex.replacement=$${1}/"
       - "traefik.http.middlewares.condominio-admin-strip.stripprefix.prefixes=/admin"
 
-  # I bot ricevono solo le variabili del proprio canale: niente chiavi LLM né credenziali CedHouse.
+  # I bot leggono da OpenBao solo i percorsi del proprio canale (policy dell'AppRole):
+  # niente chiavi LLM né credenziali CedHouse.
   telegram:
     build:
       context: .
       target: telegram
     restart: unless-stopped
     environment:
+      <<: *openbao-env # BOT_API_KEY, TELEGRAM_ENABLED, ALLOWED_USER_IDS, ALLOWED_CHAT_IDS
+      BAO_ROLE: telegram
       NATS_URL: nats://nats:4222
-      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-true}
-      BOT_API_KEY: ${BOT_API_KEY:-}
-      ALLOWED_USER_IDS: ${ALLOWED_USER_IDS:-}
-      ALLOWED_CHAT_IDS: ${ALLOWED_CHAT_IDS:-}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    secrets:
+      - source: bao_telegram_role_id
+        target: bao_role_id
+      - source: bao_telegram_secret_id
+        target: bao_secret_id
     depends_on:
+      openbao-init: *openbao-ready
       nats:
         condition: service_healthy
     cap_drop:
@@ -114,12 +187,16 @@ services:
     restart: unless-stopped
     init: true # raccoglie il ponte Node
     environment:
+      <<: *openbao-env # WHATSAPP_ENABLED, WHATSAPP_ALLOWED_SENDERS, WHATSAPP_REPLY_DELAY_MS
+      BAO_ROLE: whatsapp
       NATS_URL: nats://nats:4222
-      WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
-      WHATSAPP_ALLOWED_SENDERS: ${WHATSAPP_ALLOWED_SENDERS:-}
-      WHATSAPP_REPLY_DELAY_MS: ${WHATSAPP_REPLY_DELAY_MS:-1500}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    secrets:
+      - source: bao_whatsapp_role_id
+        target: bao_role_id
+      - source: bao_whatsapp_secret_id
+        target: bao_secret_id
     depends_on:
+      openbao-init: *openbao-ready
       nats:
         condition: service_healthy
     volumes:
@@ -135,13 +212,17 @@ services:
       target: web
     restart: unless-stopped
     environment:
+      <<: *openbao-env # WEBCHAT_ENABLED, WEBCHAT_ACCESS_CODE, WEBCHAT_SECRET
+      BAO_ROLE: web
       NATS_URL: nats://nats:4222
-      WEBCHAT_ENABLED: ${WEBCHAT_ENABLED:-true}
-      WEBCHAT_ACCESS_CODE: ${WEBCHAT_ACCESS_CODE:-}
-      WEBCHAT_SECRET: ${WEBCHAT_SECRET:-}
       WEBCHAT_TRUST_PROXY: "true" # IP del condomino da X-Forwarded-For, scritto da Traefik
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    secrets:
+      - source: bao_web_role_id
+        target: bao_role_id
+      - source: bao_web_secret_id
+        target: bao_secret_id
     depends_on:
+      openbao-init: *openbao-ready
       nats:
         condition: service_healthy
     volumes:
@@ -171,12 +252,17 @@ services:
     profiles: ["email"]
     restart: unless-stopped
     environment:
+      <<: *openbao-env # EMAIL_ENABLED
+      BAO_ROLE: email
       NATS_URL: nats://nats:4222
-      EMAIL_ENABLED: ${EMAIL_ENABLED:-true}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     secrets:
       - email_config
+      - source: bao_email_role_id
+        target: bao_role_id
+      - source: bao_email_secret_id
+        target: bao_secret_id
     depends_on:
+      openbao-init: *openbao-ready
       nats:
         condition: service_healthy
     cap_drop:
@@ -206,7 +292,7 @@ services:
       - --entrypoints.websecure.address=:443
       - --certificatesresolvers.letsencrypt.acme.httpchallenge=true
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
-      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Imposta ACME_EMAIL in .env}
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Avvia con scripts/bao (legge ACME_EMAIL da OpenBao, vedi docs/OPENBAO.md)}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
     depends_on:
       - core
@@ -215,8 +301,30 @@ services:
 secrets:
   email_config:
     file: ./email.toml
+  # Credenziali AppRole dei servizi, create da openbao-init (scripts/bao up le prepara prima del resto)
+  bao_core_role_id:
+    file: ./openbao/approle/core/role_id
+  bao_core_secret_id:
+    file: ./openbao/approle/core/secret_id
+  bao_telegram_role_id:
+    file: ./openbao/approle/telegram/role_id
+  bao_telegram_secret_id:
+    file: ./openbao/approle/telegram/secret_id
+  bao_whatsapp_role_id:
+    file: ./openbao/approle/whatsapp/role_id
+  bao_whatsapp_secret_id:
+    file: ./openbao/approle/whatsapp/secret_id
+  bao_web_role_id:
+    file: ./openbao/approle/web/role_id
+  bao_web_secret_id:
+    file: ./openbao/approle/web/secret_id
+  bao_email_role_id:
+    file: ./openbao/approle/email/role_id
+  bao_email_secret_id:
+    file: ./openbao/approle/email/secret_id
 
 volumes:
+  openbao-data:
   db-data:
   nats-data:
   pi-agent:

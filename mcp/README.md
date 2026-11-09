@@ -2,7 +2,8 @@
 
 Server [MCP](https://modelcontextprotocol.io) che dà a un assistente AI (Claude Code, Claude
 Desktop, il bot del condominio...) accesso in **sola lettura** al portale condomini CedHouse Suite
-di Amministrazione CFP (`https://cfp.cedhousesuite.it`).
+dello studio dell'amministratore (default `https://studiodistefano.cedhousesuite.it`, configurabile
+con `CEDHOUSE_BASE_URL`).
 
 Il server serve a rispondere a domande come queste:
 
@@ -27,21 +28,29 @@ Serve [uv](https://docs.astral.sh/uv/) con Python 3.12 o successivo.
 ```bash
 cd mcp
 uv sync
-cp .env.example .env     # poi compilare le credenziali
+cp .env.example .env     # riferimento a OpenBao (BAO_ROLE=mcp): vedi ../docs/OPENBAO.md
 uv run cedhouse-mcp      # avvio su stdio (per verificare che parta: Ctrl+C per uscire)
 ```
 
-### Configurazione (`mcp/.env` oppure variabili d'ambiente)
+### Configurazione (OpenBao oppure variabili d'ambiente)
 
-I server leggono `mcp/.env`, poi il `.env` del progetto, poi la cartella corrente. Le variabili
-d'ambiente hanno la precedenza. Ogni variabile va scritta **in un solo file**: le credenziali CedHouse
-stanno nel `.env` del progetto (le usa anche Docker), mentre `mcp/.env` contiene solo le impostazioni
-locali (es. `CEDHOUSE_SOLO_DATI_PERSONALI`, `GESTENDO_*`).
+I server leggono `mcp/.env`, poi il `.env` del progetto, poi la cartella corrente; infine OpenBao
+([../docs/OPENBAO.md](../docs/OPENBAO.md)) riempie le variabili ancora vuote. Le variabili d'ambiente
+hanno la precedenza. Con `BAO_ROLE=mcp` (in `mcp/.env`) si leggono i percorsi `cedhouse` e
+`gestendo` (credenziali, condivise con il bot in Docker) e `mcp` (impostazioni solo locali, es.
+`CEDHOUSE_SOGGETTO`, `CEDHOUSE_SOLO_DATI_PERSONALI`, `GESTENDO_SOLA_LETTURA`):
+
+```bash
+scripts/bao set mcp CEDHOUSE_SOLO_DATI_PERSONALI=true    # dalla cartella del progetto
+```
+
+Nel bot in Docker i server MCP ricevono le variabili dal core e non leggono OpenBao.
 
 | Variabile | Descrizione |
 |---|---|
 | `CEDHOUSE_USERNAME`, `CEDHOUSE_PASSWORD` | credenziali del portale. Il server fa login da solo e rifà il login quando la sessione scade. **Consigliato.** |
 | `CEDHOUSE_PHPSESSID` | in alternativa: il cookie `PHPSESSID` di una sessione aperta nel browser. Scade, e va aggiornato a mano. |
+| `CEDHOUSE_BASE_URL` | indirizzo del portale dello studio. Default: `https://studiodistefano.cedhousesuite.it`. |
 | `CEDHOUSE_CONDOMINIO` | condominio predefinito (nome o id). Se manca, si usa il primo dell'elenco. |
 | `CEDHOUSE_SOGGETTO` | **modalità condomino**: limita rate, versamenti e documenti personali a questa persona (vedi *Privacy*). |
 | `CEDHOUSE_SOLO_DATI_PERSONALI` | `true` nasconde gli strumenti con dati di tutti i condomini. Vale `true` di default se `CEDHOUSE_SOGGETTO` è impostato. |
@@ -167,6 +176,7 @@ mcp/
 ├── src/cedhouse_mcp/
 │   ├── client.py              # HTTP, login, sessione, filtri, cache
 │   ├── parsers.py             # HTML -> dati strutturati (funzioni pure)
+│   ├── openbao_env.py         # configurazione da OpenBao (copia di ../openbao_env.py)
 │   └── server.py              # definizione degli strumenti MCP
 └── tests/test_parsers.py
 ```
@@ -195,7 +205,7 @@ il gestionale della ditta di manutenzione. Serve a **segnalare guasti** creando 
 
 | Variabile | Descrizione |
 |---|---|
-| `GESTENDO_USERNAME`, `GESTENDO_PASSWORD` | credenziali, in `mcp/.env` o nel `.env` del progetto. Il server apre la pagina di login `https://app.gestendo.it/index.jsp`, che assegna il `JSESSIONID`, poi invia le credenziali. Quando la sessione scade ripete il login da solo. |
+| `GESTENDO_USERNAME`, `GESTENDO_PASSWORD` | credenziali, in OpenBao (percorso `gestendo`) o nelle variabili d'ambiente. Il server apre la pagina di login `https://app.gestendo.it/index.jsp`, che assegna il `JSESSIONID`, poi invia le credenziali. Quando la sessione scade ripete il login da solo. |
 | `GESTENDO_AMMINISTRATORE` | valore predefinito del campo AMMINISTRATORE dei nuovi interventi (es. `DI STEFANO M.`). |
 | `GESTENDO_SOLA_LETTURA` | `true`: lo strumento `crea_intervento` non viene registrato e il comando `crea` è disabilitato. |
 | `GESTENDO_STATE_FILE` | ultimo stato visto da `aggiornamenti_interventi`. Default: `~/.cache/gestendo-mcp/stato.json`. |

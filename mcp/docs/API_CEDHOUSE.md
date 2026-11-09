@@ -4,6 +4,8 @@ Descrizione delle chiamate HTTP usate dal portale condomini di **Amministrazione
 (`https://cfp.cedhousesuite.it`). È stata ricostruita esplorando il sito il 06/11/2026 con
 un'utenza di amministrazione. Il portale non ha un'API pubblica né documentata, quindi tutto
 quello che segue può cambiare senza preavviso.
+Ogni studio ha il suo sottodominio di `cedhousesuite.it` con le stesse chiamate: il client usa
+`CEDHOUSE_BASE_URL` (default `https://studiodistefano.cedhousesuite.it`).
 
 Tecnologia: PHP 7.4 su IIS 10, sessione `PHPSESSID`, front-end Bootstrap (SB Admin 2) e
 jQuery DataTables. La logica di navigazione sta in `/js/contentLoader.js`.

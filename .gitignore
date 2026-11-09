@@ -7,3 +7,7 @@ __pycache__/
 whatsapp-bridge/node_modules/
 whatsapp-bridge/auth/
 email.toml
+# OpenBao: chiave di sblocco, token root e credenziali AppRole (docs/OPENBAO.md)
+openbao/init/
+openbao/approle/
+*.pre-openbao

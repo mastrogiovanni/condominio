@@ -34,6 +34,39 @@ PI_TIMEOUT = float(os.getenv("PI_TIMEOUT", "300"))      # secondi massimi per un
 PI_IDLE_TIMEOUT = float(os.getenv("PI_IDLE_TIMEOUT", "900"))  # chiude i processi inattivi
 PI_MAX_PROCESSES = int(os.getenv("PI_MAX_PROCESSES", "10"))
 
+# --- OpenRouter: solo provider a conservazione zero (SECURITY.md, "Zero Data Retention") ---------
+# Pi manda compat.openRouterRouting così com'è nel campo "provider" di ogni richiesta a OpenRouter;
+# a livello di provider vale per tutti i modelli openrouter/*. OpenRouter rifiuta la richiesta
+# invece di usare un fornitore che conserva i dati o li usa per l'addestramento.
+OPENROUTER_ROUTING = {"zdr": True, "data_collection": "deny"}
+
+
+def ensure_openrouter_zdr(agent_dir: str = PI_AGENT_DIR) -> None:
+    """Scrive OPENROUTER_ROUTING in <agent_dir>/models.json, lasciando il resto del file com'è."""
+    path = os.path.join(agent_dir, "models.json")
+    config = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        try:
+            config = json.loads(text) if text.strip() else {}
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"{path} non è JSON valido ({e}): impossibile imporre ZDR su OpenRouter") from e
+    routing = (config.setdefault("providers", {}).setdefault("openrouter", {})
+               .setdefault("compat", {}).setdefault("openRouterRouting", {}))
+    if all(routing.get(k) == v for k, v in OPENROUTER_ROUTING.items()):
+        return
+    routing.update(OPENROUTER_ROUTING)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    log.info("OpenRouter: instradamento ZDR impostato in %s", path)
+
+
+ensure_openrouter_zdr()
+
 # --- Portale CedHouse (server MCP in mcp/, collegato a Pi da harness/cedhouse.ts) ---------
 CEDHOUSE_ENABLED = env_flag("CEDHOUSE_ENABLED") and bool(
     os.getenv("CEDHOUSE_PHPSESSID") or (os.getenv("CEDHOUSE_USERNAME") and os.getenv("CEDHOUSE_PASSWORD"))
