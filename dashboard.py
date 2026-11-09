@@ -1,4 +1,7 @@
-"""Interfaccia web: QR di collegamento a WhatsApp, elenco dei messaggi e ispezione delle sessioni Pi. Solo lettura."""
+"""Interfaccia web di amministrazione: QR di collegamento a WhatsApp, elenco dei messaggi,
+ispezione delle sessioni Pi, conversazioni in solo testo.
+
+Le uniche scritture: cancellare l'identità CedHouse di una chat o la sua trascrizione Pi."""
 import asyncio
 import inspect
 import json
@@ -6,6 +9,7 @@ import logging
 import os
 import re
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
@@ -14,6 +18,9 @@ log = logging.getLogger("condominio.dashboard")
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 INDEX_HTML = os.path.join(WEB_DIR, "index.html")
 SESSIONS_HTML = os.path.join(WEB_DIR, "sessions.html")
+CONVERSATIONS_HTML = os.path.join(WEB_DIR, "conversations.html")
+IDENTITY_FILE = "identita-portale.json"  # scritto da harness/cedhouse.ts
+CHAT_PREFIX = "chat-"  # cartelle create da pi_harness.PiSession
 MAX_MESSAGES = 200
 # Nomi ammessi nelle URL delle sessioni: niente "/", "..", né file diversi dai .jsonl di Pi
 # (nella stessa cartella c'è identita-portale.json, che non va esposto)
@@ -105,6 +112,90 @@ def read_session(sessions_dir: str, chat: str, name: str) -> list[dict] | None:
     return _read_jsonl(path)
 
 
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    return "\n".join(c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text")
+
+
+def conversation(entries: list[dict]) -> list[dict]:
+    """Solo il testo scambiato: ogni richiesta del condomino e la risposta finale del bot.
+
+    Niente strumenti, ragionamento o testi intermedi: il condomino riceve solo il testo dell'ultimo
+    messaggio del modello di ogni turno (come pi_harness). Un turno finito in errore ha `error`.
+    """
+    result, last = [], None
+    def close_turn():
+        if last is None:
+            return
+        failed = last.get("stopReason") in ("error", "aborted")
+        text = "" if failed else _text_of(last.get("content")).strip()
+        result.append({"role": "bot", "text": text, "timestamp": last_ts,
+                       **({"error": True} if failed or not text else {})})
+    last_ts = None
+    for e in entries:
+        msg = e.get("message") if e.get("type") == "message" else None
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "user":
+            close_turn()
+            last = None
+            result.append({"role": "user", "text": _text_of(msg.get("content")), "timestamp": e.get("timestamp")})
+        elif msg.get("role") == "assistant" and result:
+            last, last_ts = msg, e.get("timestamp")
+    close_turn()
+    return result
+
+
+def _chat_dir(sessions_dir: str, chat: str) -> str | None:
+    """Cartella di una chat del bot (chat-<id>), o None se il nome non è valido o non esiste."""
+    if not _DIR_RE.match(chat) or not chat.startswith(CHAT_PREFIX) or len(chat) == len(CHAT_PREFIX):
+        return None
+    path = os.path.join(sessions_dir, chat)
+    return path if os.path.isdir(path) and not os.path.islink(path) else None
+
+
+def read_identity(sessions_dir: str, chat: str) -> dict | None:
+    """Identità CedHouse dichiarata nella chat (nome, condominio, tentativi), se c'è."""
+    path = _chat_dir(sessions_dir, chat)
+    if not path or not os.path.isfile(os.path.join(path, IDENTITY_FILE)):
+        return None
+    try:
+        with open(os.path.join(path, IDENTITY_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {"invalid": True}
+    return {k: data.get(k) for k in ("soggetto", "condominio", "tentativi", "data")}
+
+
+def clear_identity(sessions_dir: str, chat: str) -> bool | None:
+    """Cancella solo l'identità; None se la chat non esiste, False se non c'era nulla da cancellare."""
+    path = _chat_dir(sessions_dir, chat)
+    if not path:
+        return None
+    try:
+        os.remove(os.path.join(path, IDENTITY_FILE))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def clear_messages(sessions_dir: str, chat: str) -> int | None:
+    """Cancella tutte le trascrizioni Pi della chat (con --continue Pi riprenderebbe la precedente).
+
+    Identità e segnalazioni restano. Restituisce i file eliminati, None se la chat non esiste."""
+    path = _chat_dir(sessions_dir, chat)
+    if not path:
+        return None
+    removed = 0
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if _FILE_RE.match(name) and os.path.isfile(full) and not os.path.islink(full):
+            os.remove(full)
+            removed += 1
+    return removed
+
+
 def _json_default(value):
     if isinstance(value, datetime):
         return value.isoformat()
@@ -116,9 +207,18 @@ def _json(data) -> web.Response:
                              headers={"Cache-Control": "no-store"})
 
 
-def build_app(store, get_status, sessions_dir: str | None = None) -> web.Application:
+def _same_origin(request: web.Request) -> bool:
+    """Le richieste che modificano dati devono venire da questa stessa interfaccia (niente CSRF)."""
+    origin = request.headers.get("Origin")
+    if origin is None:
+        return request.headers.get("Sec-Fetch-Site") in (None, "same-origin")
+    return urlsplit(origin).netloc == request.host
+
+
+def build_app(store, get_status, sessions_dir: str | None = None, pool=None) -> web.Application:
     """`get_status` restituisce (anche come coroutine) lo stato dei canali mostrato dalla pagina;
-    `sessions_dir` è la cartella delle sessioni di Pi (una sottocartella per chat)."""
+    `sessions_dir` è la cartella delle sessioni di Pi (una sottocartella per chat); `pool` è il
+    SessionPool del core: serve a fermare Pi di una chat prima di cancellarne i file."""
 
     async def index(_request):
         return web.FileResponse(INDEX_HTML, headers={"Cache-Control": "no-store"})
@@ -147,7 +247,45 @@ def build_app(store, get_status, sessions_dir: str | None = None) -> web.Applica
                                           request.match_info["chat"], request.match_info["file"])
         if entries is None:
             raise web.HTTPNotFound()
-        return _json({"summary": summarize_session(entries), "entries": entries})
+        chat = request.match_info["chat"]
+        identity = await asyncio.to_thread(read_identity, sessions_dir, chat)
+        return _json({"summary": summarize_session(entries), "entries": entries, "identity": identity,
+                      "can_clear": pool is not None and chat.startswith(CHAT_PREFIX)})
+
+    async def conversations_page(_request):
+        return web.FileResponse(CONVERSATIONS_HTML, headers={"Cache-Control": "no-store"})
+
+    async def conversation_api(request):
+        if not sessions_dir:
+            raise web.HTTPNotFound()
+        entries = await asyncio.to_thread(read_session, sessions_dir,
+                                          request.match_info["chat"], request.match_info["file"])
+        if entries is None:
+            raise web.HTTPNotFound()
+        return _json({"messages": conversation(entries)})
+
+    async def _clear(request, action, what):
+        if not _same_origin(request):
+            raise web.HTTPForbidden(text="richiesta da un'altra origine")
+        if not sessions_dir or pool is None:
+            raise web.HTTPNotFound()
+        chat = request.match_info["chat"]
+        if not await asyncio.to_thread(_chat_dir, sessions_dir, chat):
+            raise web.HTTPNotFound()
+        try:
+            # Pi fermo e bloccato: altrimenti riscriverebbe identità e trascrizione che ha in memoria
+            async with pool.exclusive(chat[len(CHAT_PREFIX):]):
+                result = await asyncio.to_thread(action, sessions_dir, chat)
+        except TimeoutError:
+            raise web.HTTPConflict(text="la chat sta elaborando una risposta: riprovare tra poco")
+        log.warning("Amministrazione: cancellazione %s della chat %s (%s)", what, chat, result)
+        return result
+
+    async def delete_identity(request):
+        return _json({"removed": await _clear(request, clear_identity, "identità")})
+
+    async def delete_messages(request):
+        return _json({"removed_files": await _clear(request, clear_messages, "messaggi")})
 
     app = web.Application()
     app.router.add_get("/", index)
@@ -156,11 +294,15 @@ def build_app(store, get_status, sessions_dir: str | None = None) -> web.Applica
     app.router.add_get("/sessioni", sessions_page)
     app.router.add_get("/api/sessions", sessions)
     app.router.add_get("/api/sessions/{chat}/{file}", session)
+    app.router.add_get("/conversazioni", conversations_page)
+    app.router.add_get("/api/conversations/{chat}/{file}", conversation_api)
+    app.router.add_delete("/api/chats/{chat}/identity", delete_identity)
+    app.router.add_delete("/api/chats/{chat}/messages", delete_messages)
     return app
 
 
-async def start(store, get_status, port: int, sessions_dir: str | None = None) -> web.AppRunner:
-    runner = web.AppRunner(build_app(store, get_status, sessions_dir), access_log=None)
+async def start(store, get_status, port: int, sessions_dir: str | None = None, pool=None) -> web.AppRunner:
+    runner = web.AppRunner(build_app(store, get_status, sessions_dir, pool), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("Interfaccia web in ascolto sulla porta %s", port)

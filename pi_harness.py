@@ -3,6 +3,7 @@
 Usato solo dal core (core.py). Vedi docs/SICUREZZA.md per le restrizioni applicate a Pi.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -325,6 +326,24 @@ class SessionPool:
             log.info("Troppi processi Pi: chiudo quello della chat %s", victim.chat_id)
             victim.stop()
         return session
+
+    @contextlib.asynccontextmanager
+    async def exclusive(self, chat_id: str, timeout: float = 30):
+        """Ferma il processo Pi della chat e impedisce di riavviarlo finché il blocco è tenuto.
+
+        Serve a cancellare identità o trascrizione: Pi le tiene in memoria e le riscriverebbe.
+        Attende la fine di una risposta in corso; dopo `timeout` secondi solleva TimeoutError.
+        """
+        session = self.sessions.setdefault(chat_id, PiSession(chat_id))
+        await asyncio.wait_for(session.lock.acquire(), timeout)
+        try:
+            if session.alive:
+                log.info("Chiudo Pi della chat %s per una modifica dall'amministrazione", chat_id)
+                session.stop()
+                await session.process.wait()
+            yield
+        finally:
+            session.lock.release()
 
     async def reap_idle(self):
         while True:

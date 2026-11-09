@@ -220,7 +220,8 @@ All responses carry a strict CSP, `X-Content-Type-Options: nosniff` and `Referre
 
 ### Admin dashboard (`core`, port 8080; local `http://127.0.0.1:8088/`, public `https://${PUBLIC_HOST}/admin/` behind basic auth)
 
-Read-only; every JSON response has `Cache-Control: no-store`.
+A menu links the three pages (main page, sessions, conversations). Read-only except the two `DELETE`
+calls below; every JSON response has `Cache-Control: no-store`.
 
 | Method | Path | Response |
 |---|---|---|
@@ -229,7 +230,15 @@ Read-only; every JSON response has `Cache-Control: no-store`.
 | GET | `/api/messages` | Last 200 rows of the `messages` table (all columns) |
 | GET | `/sessioni` | `web/sessions.html`: Pi session inspector |
 | GET | `/api/sessions` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost"}]`, newest first |
-| GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries]}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
+| GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries], "identity": {"soggetto","condominio","tentativi","data"} \| null, "can_clear": bool}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
+| GET | `/conversazioni` | `web/conversations.html`: the same sessions as plain text, resident ↔ bot |
+| GET | `/api/conversations/{chat}/{file}` | `{"messages": [{"role": "user"\|"bot", "text", "timestamp", "error"?}]}`: each request and the final reply only (no tools, reasoning or intermediate text) |
+| DELETE | `/api/chats/{chat}/identity` | Removes only `identita-portale.json`: `{"removed": bool}` |
+| DELETE | `/api/chats/{chat}/messages` | Removes every Pi transcript (`*.jsonl`) of the chat; identity and fault reports stay: `{"removed_files": n}` |
+
+Both `DELETE`s accept only `chat-<id>` folders, refuse other origins (`Origin` / `Sec-Fetch-Site`, `403`) and run
+inside `SessionPool.exclusive()`: the chat's Pi process is stopped and kept stopped while the files go,
+otherwise it would rewrite the identity and the context it holds in memory (`409` if a reply takes over 30 s).
 
 ## Persistent state
 

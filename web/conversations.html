@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversazioni · Assistente del Condominio</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f4; --panel: #ffffff; --ink: #1c2321; --muted: #5f6b67; --line: #dfe3e0;
+    --accent: #0b7a5b; --accent-soft: #e0f2ec; --err: #a8321f; --err-soft: #fae6e2; --bubble: #eef0ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141817; --panel: #1d2221; --ink: #e8ecea; --muted: #9aa5a1; --line: #2f3634;
+      --accent: #4cc9a4; --accent-soft: #17352c; --err: #f08d7b; --err-soft: #3d1f1a; --bubble: #272d2b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  [hidden] { display: none !important; }
+  a { color: var(--accent); }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  .bar { padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  nav.menu { display: flex; gap: 4px; }
+  nav.menu a { padding: 5px 12px; border-radius: 7px; color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 550; }
+  nav.menu a:hover { background: var(--bg); color: var(--ink); }
+  nav.menu a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+
+  .layout { display: grid; grid-template-columns: 330px 1fr; min-height: calc(100vh - 54px); }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } aside { max-height: 40vh; position: static !important; height: auto !important; } }
+  aside { border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto;
+          position: sticky; top: 54px; height: calc(100vh - 54px); }
+  .search { padding: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+  .search input { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px;
+                  background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; }
+  .search .tot { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+  .item { display: block; padding: 10px 14px; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
+  .item:hover { background: var(--bg); }
+  .item.sel { background: var(--accent-soft); }
+  .item .chat { font-weight: 600; font-size: 13.5px; }
+  .item .snip { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0; }
+  .item .sub { font-size: 12px; color: var(--muted); }
+
+  main { padding: 20px 16px; min-width: 0; }
+  .wrap { max-width: 760px; margin: auto; }
+  .empty { color: var(--muted); text-align: center; padding: 60px 0; }
+  .title { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 16px; }
+  .title h2 { margin: 0; font-size: 18px; }
+  .title .sub { color: var(--muted); font-size: 13px; }
+  .title a { margin-left: auto; font-size: 13.5px; }
+
+  .day { text-align: center; color: var(--muted); font-size: 12.5px; margin: 18px 0 10px; }
+  .msg { display: flex; flex-direction: column; margin: 6px 0; }
+  .msg.user { align-items: flex-start; }
+  .msg.bot { align-items: flex-end; }
+  .who { font-size: 12px; color: var(--muted); margin: 0 4px 2px; }
+  .bubble { max-width: min(600px, 88%); white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px;
+            border-radius: 12px; }
+  .user .bubble { background: var(--panel); border: 1px solid var(--line); border-top-left-radius: 4px; }
+  .bot .bubble { background: var(--accent-soft); border-top-right-radius: 4px; }
+  .bot.error .bubble { background: var(--err-soft); color: var(--err); font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Assistente del Condominio</h1>
+    <nav class="menu"><a href="./">Pannello</a><a href="sessioni">Sessioni</a><a href="conversazioni" aria-current="page">Conversazioni</a></nav>
+  </div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="search">
+      <input id="q" type="search" placeholder="Filtra per chat o testo…" autocomplete="off">
+      <div class="tot" id="tot"></div>
+    </div>
+    <div id="list"></div>
+  </aside>
+  <main><div class="wrap" id="detail"><div class="empty">Seleziona una conversazione a sinistra.</div></div></main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+// Mai innerHTML: le conversazioni contengono testo scritto da estranei
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+const dateFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+const dayFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'full' });
+const timeFmt = new Intl.DateTimeFormat('it-IT', { timeStyle: 'short' });
+const fmt = (f, v) => v == null ? '' : f.format(new Date(v));
+
+function chatLabel(chat) {
+  if (chat.startsWith('chat-')) return chat.slice(5);
+  return chat.replace(/^-+|-+$/g, '').split('-').filter(Boolean).pop() || chat;
+}
+function channelOf(chat) {
+  const id = chatLabel(chat);
+  if (id.startsWith('wa-')) return 'WhatsApp';
+  if (id.startsWith('web-')) return 'Chat web';
+  if (/^-?\d+$/.test(id)) return 'Telegram';
+  return '';
+}
+
+let sessions = [], selected = null, lastList = null, lastDetail = null, detailKey = null;
+
+function renderList() {
+  const q = $('q').value.trim().toLowerCase();
+  const shown = sessions.filter((s) => !q || [s.chat, s.first_request].join(' ').toLowerCase().includes(q));
+  $('tot').textContent = `${shown.length} conversazioni`;
+  $('list').replaceChildren(...shown.map((s) => {
+    const key = `${s.chat}/${s.file}`;
+    const a = el('a', 'item' + (key === selected ? ' sel' : ''));
+    a.href = '#' + encodeURIComponent(s.chat) + '/' + encodeURIComponent(s.file);
+    const ch = channelOf(s.chat);
+    a.append(el('div', 'chat', `${ch ? ch + ' · ' : ''}${chatLabel(s.chat)}`),
+             el('div', 'snip', s.first_request || '(nessun messaggio)'),
+             el('div', 'sub', `${fmt(dateFmt, s.updated)} · ${s.user_messages} ${s.user_messages === 1 ? 'messaggio' : 'messaggi'}`));
+    return a;
+  }));
+  if (!shown.length) $('list').replaceChildren(el('div', 'empty', sessions.length ? 'Nessuna corrispondenza.' : 'Nessuna conversazione salvata.'));
+}
+
+async function refreshList() {
+  const res = await fetch('api/sessions');
+  if (!res.ok) return;
+  const body = await res.text();
+  if (body === lastList) return;
+  lastList = body;
+  sessions = JSON.parse(body);
+  renderList();
+}
+
+function renderDetail(chat, file, messages) {
+  const ch = channelOf(chat);
+  const details = el('a', '', 'Dettaglio tecnico');
+  details.href = 'sessioni#' + encodeURIComponent(chat) + '/' + encodeURIComponent(file);
+  const title = el('div', 'title');
+  title.append(el('h2', '', 'Chat ' + chatLabel(chat)), el('span', 'sub', ch), details);
+  const nodes = [title];
+  let day = null;
+  for (const m of messages) {
+    const d = fmt(dayFmt, m.timestamp);
+    if (d && d !== day) { nodes.push(el('div', 'day', d)); day = d; }
+    const box = el('div', `msg ${m.role}${m.error ? ' error' : ''}`);
+    box.append(el('div', 'who', `${m.role === 'user' ? 'Condomino' : 'Bot'} · ${fmt(timeFmt, m.timestamp)}`),
+               el('div', 'bubble', m.error ? 'Nessuna risposta: il condomino ha ricevuto il messaggio di errore.' : m.text));
+    nodes.push(box);
+  }
+  if (!messages.length) nodes.push(el('div', 'empty', 'Nessun messaggio in questa conversazione.'));
+  $('detail').replaceChildren(...nodes);
+}
+
+async function refreshDetail(force) {
+  if (!selected) return;
+  const [chat, file] = selected.split('/');
+  const res = await fetch(`api/conversations/${encodeURIComponent(chat)}/${encodeURIComponent(file)}`);
+  if (!res.ok) { $('detail').replaceChildren(el('div', 'empty', 'Conversazione non trovata.')); lastDetail = null; return; }
+  const body = await res.text();
+  if (!force && body === lastDetail && detailKey === selected) return;
+  const stick = detailKey === selected && window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
+  lastDetail = body; detailKey = selected;
+  renderDetail(chat, file, JSON.parse(body).messages);
+  if (stick) window.scrollTo(0, document.body.scrollHeight);
+}
+
+function fromHash() {
+  const h = location.hash.slice(1);
+  const i = h.indexOf('/');
+  selected = i > 0 ? `${decodeURIComponent(h.slice(0, i))}/${decodeURIComponent(h.slice(i + 1))}` : null;
+  renderList();
+  if (selected) { window.scrollTo(0, 0); refreshDetail(true); }
+  else $('detail').replaceChildren(el('div', 'empty', 'Seleziona una conversazione a sinistra.'));
+}
+
+$('q').addEventListener('input', renderList);
+window.addEventListener('hashchange', fromHash);
+async function loop() {
+  try { await refreshList(); await refreshDetail(false); } catch { /* interfaccia non raggiungibile: si riprova */ }
+  setTimeout(loop, 4000);
+}
+refreshList().then(fromHash).finally(() => setTimeout(loop, 4000));
+</script>
+</body>
+</html>

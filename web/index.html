@@ -23,7 +23,7 @@
          font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   header { background: var(--panel); border-bottom: 1px solid var(--line); }
   .bar { max-width: 860px; margin: auto; padding: 14px 20px; display: flex; flex-wrap: wrap;
-         gap: 4px 16px; align-items: baseline; justify-content: space-between; }
+         gap: 8px 16px; align-items: center; justify-content: space-between; }
   h1 { font-size: 17px; margin: 0; font-weight: 650; }
   #conn { color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 2px 18px; }
   #conn b { font-weight: 600; }
@@ -64,13 +64,17 @@
   .hidden-text { color: var(--muted); font-size: 14px; }
   .err { color: var(--err); font-size: 13.5px; margin-top: 8px; overflow-wrap: anywhere; }
   .meta { color: var(--muted); font-size: 12.5px; margin-top: 8px; overflow-wrap: anywhere; }
+  nav.menu { display: flex; gap: 4px; }
+  nav.menu a { padding: 5px 12px; border-radius: 7px; color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 550; }
+  nav.menu a:hover { background: var(--bg); color: var(--ink); }
+  nav.menu a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <div class="bar">
     <h1>Assistente del Condominio</h1>
-    <a href="sessioni" style="color: var(--accent); font-size: 14px; margin-right: auto">Sessioni Pi →</a>
+    <nav class="menu"><a href="./" aria-current="page">Pannello</a><a href="sessioni">Sessioni</a><a href="conversazioni">Conversazioni</a></nav>
     <div id="conn">Connessione in corso…</div>
   </div>
 </header>

@@ -65,7 +65,8 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
   i volumi Docker `db-data` e `pi-agent` (o `.pi-agent/sessions/` senza Docker) e definire per quanto
   conservarli: al momento nulla viene cancellato automaticamente.
 - **L'interfaccia di amministrazione non ha un login suo.** Mostra le conversazioni e il QR di
-  collegamento: su internet è raggiungibile solo da `/admin/` tramite Traefik, con la password di
+  collegamento, e permette di cancellare l'identità o i messaggi di una chat (solo richieste `DELETE`
+  dalla stessa origine, contro il CSRF): su internet è raggiungibile solo da `/admin/` tramite Traefik, con la password di
   `DASHBOARD_BASIC_AUTH` (senza, `docker compose` non parte). La porta diretta `DASHBOARD_PORT` resta
   solo su `127.0.0.1`: non cambiare il binding. Scegliere una password lunga: Traefik non limita i
   tentativi.

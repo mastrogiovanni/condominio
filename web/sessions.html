@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sessioni Pi · Assistente del Condominio</title>
+<title>Sessioni · Assistente del Condominio</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -26,7 +26,7 @@
   [hidden] { display: none !important; }
   a { color: var(--accent); }
   header { background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
-  .bar { padding: 12px 20px; display: flex; gap: 16px; align-items: baseline; }
+  .bar { padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
   h1 { font-size: 17px; margin: 0; font-weight: 650; }
   .bar nav { margin-left: auto; font-size: 14px; }
 
@@ -115,13 +115,30 @@
   .sys { color: var(--muted); font-size: 12.5px; text-align: center; margin: 8px 0 16px; }
   .sys code { font-size: 12px; }
   img.tool-img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+  nav.menu { display: flex; gap: 4px; }
+  nav.menu a { padding: 5px 12px; border-radius: 7px; color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 550; }
+  nav.menu a:hover { background: var(--bg); color: var(--ink); }
+  nav.menu a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+  .bar nav.menu { margin-left: 0; }
+  .ident { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
+           display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 14px; }
+  .ident .who { font-weight: 600; }
+  .ident .muted { color: var(--muted); font-size: 13px; }
+  .ident .actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+  button.danger { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; cursor: pointer;
+                  border: 1px solid var(--err); background: var(--panel); color: var(--err); }
+  button.danger:hover:not(:disabled) { background: var(--err-soft); }
+  button.danger:disabled { opacity: .45; cursor: default; }
+  .notice { border-radius: 8px; padding: 8px 12px; font-size: 13.5px; margin-bottom: 12px; }
+  .notice.ok { background: var(--accent-soft); color: var(--accent); }
+  .notice.err { background: var(--err-soft); color: var(--err); }
 </style>
 </head>
 <body>
 <header>
   <div class="bar">
-    <h1>Sessioni Pi</h1>
-    <nav><a href="./">← Messaggi e collegamento</a></nav>
+    <h1>Assistente del Condominio</h1>
+    <nav class="menu"><a href="./">Pannello</a><a href="sessioni" aria-current="page">Sessioni</a><a href="conversazioni">Conversazioni</a></nav>
   </div>
 </header>
 <div class="layout">
@@ -340,6 +357,58 @@ function renderEvent(e, results) {
   return add(el('div', 'block'), el('p', 'label', e.type || 'evento'), el('pre', '', pretty(e)));
 }
 
+// ---------- Azioni amministrative ----------
+let notice = null; // {ok, text}: esito dell'ultima azione, mostrato sopra il dettaglio
+
+async function clearChat(chat, what) {
+  const label = chatLabel(chat);
+  const question = what === 'identity'
+    ? `Cancellare l'identità del condomino della chat ${label}?\n\nLa conversazione resta. Per i dati personali del portale il condomino dovrà identificarsi di nuovo.`
+    : `Cancellare TUTTI i messaggi della chat ${label}?\n\nSi eliminano tutte le trascrizioni Pi della chat: il bot ne perde il contesto. L'identità e le segnalazioni restano. L'operazione non si può annullare.`;
+  if (!confirm(question)) return;
+  let res;
+  try {
+    res = await fetch(`api/chats/${encodeURIComponent(chat)}/${what}`, { method: 'DELETE', headers: { 'X-Requested-With': 'dashboard' } });
+  } catch { notice = { ok: false, text: 'Interfaccia non raggiungibile: riprovare.' }; return refreshDetail(true); }
+  if (!res.ok) {
+    notice = { ok: false, text: (await res.text()) || `Errore ${res.status}` };
+    return refreshDetail(true);
+  }
+  const body = await res.json();
+  if (what === 'identity') {
+    notice = { ok: true, text: body.removed ? 'Identità cancellata.' : 'Nessuna identità da cancellare.' };
+    return refreshDetail(true);
+  }
+  notice = { ok: true, text: `Messaggi cancellati (${body.removed_files} file).` };
+  lastList = null;
+  await refreshList();
+  location.hash = ''; // la sessione non esiste più: fromHash mostra l'esito
+}
+
+function identityBox(chat, identity, canClear) {
+  const box = el('div', 'ident');
+  if (!identity) box.append(el('span', 'muted', 'Nessuna identità CedHouse registrata in questa chat.'));
+  else if (identity.invalid) box.append(el('span', 'muted', 'File di identità non leggibile.'));
+  else if (identity.soggetto) {
+    box.append(add(el('span'), 'Identità: ', el('span', 'who', identity.soggetto),
+      identity.condominio ? ` · ${identity.condominio}` : ''),
+      identity.data ? el('span', 'muted', `dal ${fmtDate(identity.data)}`) : null);
+  } else box.append(el('span', 'muted', `Identità non ancora verificata · ${identity.tentativi || 0} tentativi`));
+  if (canClear) {
+    const actions = el('div', 'actions');
+    const bId = el('button', 'danger', 'Cancella identità');
+    bId.disabled = !identity;
+    bId.title = 'Elimina solo l’identità del condomino; la conversazione resta';
+    bId.addEventListener('click', () => clearChat(chat, 'identity'));
+    const bMsg = el('button', 'danger', 'Cancella messaggi');
+    bMsg.title = 'Elimina tutte le trascrizioni della chat; l’identità resta';
+    bMsg.addEventListener('click', () => clearChat(chat, 'messages'));
+    actions.append(bId, bMsg);
+    box.append(actions);
+  }
+  return box;
+}
+
 function stat(k, v, d) { return add(el('div', 'stat'), el('div', 'k', k), el('div', 'v', v), d && el('div', 'd', d)); }
 
 function costTable(entries) {
@@ -385,8 +454,11 @@ function renderDetail(chat, file, data) {
     expand.textContent = open ? 'Chiudi strumenti' : 'Apri strumenti';
   });
 
+  const conv = el('a', '', 'Solo conversazione');
+  conv.href = 'conversazioni#' + encodeURIComponent(chat) + '/' + encodeURIComponent(file);
   const title = add(el('div', 'title'), el('h2', '', 'Chat ' + chatLabel(chat)), el('span', 'file', `${chat}/${file}`),
-    add(el('div', 'tools'), thinkToggle, expand));
+    add(el('div', 'tools'), conv, thinkToggle, expand));
+  const notes = notice ? [el('div', 'notice ' + (notice.ok ? 'ok' : 'err'), notice.text)] : [];
 
   const dur = s.started && s.updated ? Date.parse(s.updated) - Date.parse(s.started) : null;
   const stats = add(el('div', 'stats'),
@@ -399,7 +471,8 @@ function renderDetail(chat, file, data) {
     stat('Periodo', fmtDate(s.started), `fino a ${fmtDate(s.updated)}${dur != null ? ` · ${fmtDur(dur)}` : ''}`),
   );
 
-  const nodes = [title, stats, costTable(entries), ...pre.map((e) => renderEvent(e, results))];
+  const nodes = [title, ...notes, identityBox(chat, data.identity, data.can_clear), stats, costTable(entries),
+                 ...pre.map((e) => renderEvent(e, results))];
   turns.forEach((t, i) => {
     const turn = el('section', 'turn');
     turn.append(add(el('div', 'turn-head'), el('b', '', `Richiesta ${i + 1}`), el('span', '', fmtDate(t.user.timestamp)),
@@ -434,9 +507,12 @@ function fromHash() {
   const i = h.indexOf('/');
   selected = i > 0 ? `${decodeURIComponent(h.slice(0, i))}/${decodeURIComponent(h.slice(i + 1))}` : null;
   openState.clear();
+  const pending = notice; // esito di una cancellazione appena fatta
+  notice = null;
   renderList();
   if (selected) { window.scrollTo(0, 0); refreshDetail(true); }
-  else $('detail').replaceChildren(el('div', 'empty', 'Seleziona una sessione a sinistra.'));
+  else $('detail').replaceChildren(...(pending ? [el('div', 'notice ' + (pending.ok ? 'ok' : 'err'), pending.text)] : []),
+                                   el('div', 'empty', 'Seleziona una sessione a sinistra.'));
 }
 
 $('q').addEventListener('input', renderList);
