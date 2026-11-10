@@ -98,7 +98,8 @@ function renderList() {
     const ch = channelOf(s.chat);
     a.append(el('div', 'chat', `${ch ? ch + ' · ' : ''}${chatLabel(s.chat)}`),
              el('div', 'snip', plainMarkdown(s.first_request) || '(nessun messaggio)'),
-             el('div', 'sub', `${fmt(dateFmt, s.updated)} · ${s.user_messages} ${s.user_messages === 1 ? 'messaggio' : 'messaggi'}`));
+             el('div', 'sub', `${fmt(dateFmt, s.updated)} · ${s.user_messages} ${s.user_messages === 1 ? 'messaggio' : 'messaggi'}` +
+                 (s.chiusura ? ` · chiusa (${closeLabel(s.chiusura.motivo)})` : '')));
     return a;
   }));
   if (!shown.length) $('list').replaceChildren(el('div', 'empty', sessions.length ? 'Nessuna corrispondenza.' : 'Nessuna conversazione salvata.'));

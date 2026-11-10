@@ -236,6 +236,18 @@
     return frag;
   };
 
+  // Motivo di chiusura di una conversazione (pi_harness): "inattività" o "risultato: <strumento>"
+  const CLOSED_BY = {
+    leggi_documento: 'documento letto', prepara_email_dati_personali: 'e-mail preparata',
+    segnala_guasto: 'intervento creato', stato_segnalazioni: 'interventi controllati',
+  };
+  window.closeLabel = function (motivo) {
+    const m = String(motivo || '');
+    if (!m.startsWith('risultato: ')) return m || 'chiusa';
+    const tool = m.slice(11);
+    return CLOSED_BY[tool] || (tool.startsWith('portale_') ? 'dati del portale: ' + tool.slice(8).replaceAll('_', ' ') : tool);
+  };
+
   window.plainMarkdown = function (text) {
     return String(text ?? '')
       .replace(/```[^\n]*\n?/g, '')

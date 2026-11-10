@@ -177,7 +177,8 @@ function renderList() {
     if (s.errors || s.tool_errors) { const n = s.errors + s.tool_errors; row.append(el('span', 'chip err', `${n} ${n === 1 ? 'errore' : 'errori'}`)); }
     row.append(el('span', 'cost', fmtCost(s.cost)));
     a.append(row, el('div', 'snip', plainMarkdown(s.first_request) || '(nessuna richiesta)'));
-    a.append(el('div', 'sub', `${fmtDate(s.updated)} · ${s.user_messages} richieste · ${s.tool_calls} strumenti · ${s.models.join(', ') || '—'}`));
+    a.append(el('div', 'sub', `${fmtDate(s.updated)} · ${s.user_messages} richieste · ${s.tool_calls} strumenti · ${s.models.join(', ') || '—'}` +
+                        (s.chiusura ? ` · chiusa (${closeLabel(s.chiusura.motivo)})` : '')));
     return a;
   }));
   if (!shown.length) $('list').replaceChildren(el('div', 'empty', sessions.length ? 'Nessuna corrispondenza.' : 'Nessuna sessione salvata.'));
