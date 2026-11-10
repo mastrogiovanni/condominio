@@ -1,5 +1,5 @@
-# Servizi: openbao (segreti e configurazione), nats (coda), db, core (Pi), un container per bot
-# (telegram, whatsapp, web), traefik.
+# Servizi: openbao (segreti e configurazione), nats (coda), db, redis (archivio dei documenti
+# scaricati), core (Pi), un container per bot (telegram, whatsapp, web), traefik.
 # Facoltativo, con il profilo "email": email (bozze su IMAP; serve il file email.toml).
 #
 # Tutta la configurazione sta in OpenBao (docs/OPENBAO.md): avviare e gestire lo stack con
@@ -86,6 +86,27 @@ services:
       retries: 20
     # Nessuna porta pubblicata: il database è raggiungibile solo dal core
 
+  # Archivio dei documenti scaricati dal portale (mcp/src/cedhouse_mcp/documents.py): dati in
+  # Redis con persistenza AOF, file nel volume documenti-scaricati del core. Rete interna
+  # "documenti": lo raggiunge solo il core, non i bot dei canali né internet.
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--save", "3600", "1", "--save", "300", "100", "--dir", "/data"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - documenti
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    # Nessuna porta pubblicata
+
   # Coda dei messaggi: JetStream su disco, così messaggi e risposte sopravvivono ai riavvii
   nats:
     image: nats:2.11-alpine
@@ -114,6 +135,8 @@ services:
       BAO_ROLE: core
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
+      REDIS_URL: redis://redis:6379/0
+      CONDOMINIO_DOCUMENTS_DIR: /data/documenti-scaricati
       DASHBOARD_PORT: "8080" # porta interna: quella esterna è sotto, in "ports"
     secrets:
       - source: bao_core_role_id
@@ -126,6 +149,11 @@ services:
         condition: service_healthy
       nats:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - default
+      - documenti
     ports:
       # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini, e permette
       # di cancellarne identità e messaggi. Non cambiare il binding 127.0.0.1.
@@ -133,6 +161,7 @@ services:
     volumes:
       - ./documenti:/app/documenti:ro
       - pi-agent:/data/pi-agent
+      - documenti-scaricati:/data/documenti-scaricati # <uuid>.pdf, <uuid>.md...
     cap_drop:
       - ALL
     security_opt:
@@ -307,10 +336,17 @@ secrets:
   bao_email_secret_id:
     file: ./openbao/approle/email/secret_id
 
+networks:
+  # Solo core e redis: l'archivio dei documenti non è raggiungibile dagli altri servizi
+  documenti:
+    internal: true
+
 volumes:
   openbao-data:
   db-data:
   nats-data:
+  redis-data:
+  documenti-scaricati:
   pi-agent:
   whatsapp-auth:
   webchat-data:

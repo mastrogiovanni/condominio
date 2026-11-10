@@ -92,6 +92,20 @@ class TestSecurity(unittest.TestCase):
         with mock.patch.object(bot, "CEDHOUSE_ENABLED", False), mock.patch.dict(os.environ, {"CEDHOUSE_PASSWORD": "p"}):
             self.assertNotIn("CEDHOUSE_PASSWORD", bot._pi_env("/tmp/sessione"))
 
+    def test_document_archive_env(self):
+        """Archivio dei documenti: Redis, volume, chat e modello dell'harness arrivano al server MCP."""
+        import pi_harness as bot
+        with mock.patch.object(bot, "CEDHOUSE_ENABLED", True), \
+             mock.patch.object(bot, "CONVERSION_MODEL", "google/gemini-3.1-flash-lite"), \
+             mock.patch.dict(os.environ, {"REDIS_URL": "redis://redis:6379/0", "CONDOMINIO_DOCUMENTS_DIR": "/data/d"}):
+            env = bot._pi_env("/tmp/sessione", "web-abc")
+        self.assertEqual(env["REDIS_URL"], "redis://redis:6379/0")
+        self.assertEqual(env["CONDOMINIO_DOCUMENTS_DIR"], "/data/d")
+        self.assertEqual(env["CONDOMINIO_CHAT_ID"], "web-abc")
+        self.assertEqual(env["CONDOMINIO_CONVERSION_MODEL"], "google/gemini-3.1-flash-lite")
+        with mock.patch.object(bot, "CEDHOUSE_ENABLED", False), mock.patch.dict(os.environ, {"REDIS_URL": "redis://x"}):
+            self.assertNotIn("REDIS_URL", bot._pi_env("/tmp/sessione", "web-abc"))
+
     def test_gestendo_env(self):
         import pi_harness as bot
         with mock.patch.object(bot, "GESTENDO_ENABLED", True), mock.patch.object(bot, "CEDHOUSE_ENABLED", False), \

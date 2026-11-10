@@ -76,7 +76,13 @@ CEDHOUSE_ENABLED = env_flag("CEDHOUSE_ENABLED") and bool(
 CEDHOUSE_MCP_COMMAND = os.getenv("CEDHOUSE_MCP_COMMAND") or os.path.join(PROJECT_DIR, "mcp", ".venv", "bin", "cedhouse-mcp")
 # Arrivano al processo Pi solo perché l'estensione le passi al server MCP: il modello non ha
 # strumenti per leggere l'ambiente.
-CEDHOUSE_ENV = ("CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD", "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL")
+CEDHOUSE_ENV = ("CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD", "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL",
+                # Archivio dei documenti scaricati (mcp/src/cedhouse_mcp/documents.py)
+                "REDIS_URL", "CONDOMINIO_DOCUMENTS_DIR")
+# I documenti scaricati si convertono in Markdown con lo stesso modello dell'harness (su OpenRouter)
+CONVERSION_MODEL = os.getenv("CONDOMINIO_CONVERSION_MODEL") or (
+    PI_MODEL.removeprefix("openrouter/") if PI_MODEL and (PI_PROVIDER or "openrouter") == "openrouter" else ""
+)
 # Strumenti registrati da harness/cedhouse.ts (stessi nomi di PORTALE_TOOLS)
 CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
     "rate_da_pagare", "versamenti", "ultima_detrazione_fiscale", "regolamento_condominio",
@@ -134,7 +140,7 @@ def _describe_tool_call(name: str, args: dict | None) -> str:
     return f"{name}: {values[0]}" if values else name  # il primo argomento è il percorso o la ricerca
 
 
-def _pi_env(session_dir: str | None = None) -> dict:
+def _pi_env(session_dir: str | None = None, chat_id: int | str | None = None) -> dict:
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TZ") if k in os.environ}
     env.update({k: os.environ[k] for k in PI_ENV_PASSTHROUGH if k in os.environ})
     env.update({
@@ -146,6 +152,10 @@ def _pi_env(session_dir: str | None = None) -> dict:
     if CEDHOUSE_ENABLED:
         env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
         env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
+        if CONVERSION_MODEL:
+            env["CONDOMINIO_CONVERSION_MODEL"] = CONVERSION_MODEL
+        if chat_id is not None:
+            env["CONDOMINIO_CHAT_ID"] = str(chat_id)  # salvato con i documenti che la chat scarica
     if EMAIL_DRAFTS_ENABLED:
         env["EMAIL_DRAFT_COMMAND"] = json.dumps(EMAIL_DRAFT_COMMAND)
         if os.getenv("NATS_URL"):
@@ -204,7 +214,7 @@ class PiSession:
         self.process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=DOCS_DIR,
-            env=_pi_env(self.session_dir),
+            env=_pi_env(self.session_dir, self.chat_id),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

@@ -10,6 +10,8 @@
       icon: 'M4 5h16v11H8l-4 4zM8 9h8M8 12h5' },
     { id: 'sessioni', href: 'sessioni', label: 'Dettaglio sessioni',
       icon: 'M4 6h16M4 12h16M4 18h10M18 16l2 2-2 2' },
+    { id: 'documenti', href: 'documenti', label: 'Documenti',
+      icon: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
   ];
   const current = document.body.dataset.page;
   const side = document.getElementById('side');
