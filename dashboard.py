@@ -25,6 +25,7 @@ SESSIONS_HTML = os.path.join(WEB_DIR, "sessions.html")
 CONVERSATIONS_HTML = os.path.join(WEB_DIR, "conversations.html")
 DOCUMENTS_HTML = os.path.join(WEB_DIR, "documents.html")
 IDENTITY_FILE = "identita-portale.json"  # scritto da harness/cedhouse.ts
+CONVERSATION_STATE_FILE = "conversazione.json"  # scritto da pi_harness.PiSession (chiusure)
 CHAT_PREFIX = "chat-"  # cartelle create da pi_harness.PiSession
 # Nomi ammessi nelle URL delle sessioni: niente "/", "..", né file diversi dai .jsonl di Pi
 # (nella stessa cartella c'è identita-portale.json, che non va esposto)
@@ -84,7 +85,22 @@ def summarize_session(entries: list[dict]) -> dict:
     return s
 
 
+def _closures(chat_path: str) -> dict[str, dict]:
+    """Chiusure delle conversazioni della chat, per trascrizione: {file: {data, motivo}}."""
+    try:
+        with open(os.path.join(chat_path, CONVERSATION_STATE_FILE), encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    out = {}
+    for c in (state.get("chiusure") if isinstance(state, dict) else None) or []:
+        if isinstance(c, dict) and isinstance(c.get("trascrizione"), str):
+            out[c["trascrizione"]] = {"data": c.get("data"), "motivo": c.get("motivo")}
+    return out
+
+
 def list_sessions(sessions_dir: str) -> list[dict]:
+    """Tutte le trascrizioni, anche delle conversazioni chiuse (`chiusura` = quando e perché)."""
     result = []
     if not os.path.isdir(sessions_dir):
         return result
@@ -92,6 +108,7 @@ def list_sessions(sessions_dir: str) -> list[dict]:
         chat_path = os.path.join(sessions_dir, chat)
         if not _DIR_RE.match(chat) or not os.path.isdir(chat_path):
             continue
+        closures = _closures(chat_path)
         for name in os.listdir(chat_path):
             path = os.path.join(chat_path, name)
             if not _FILE_RE.match(name) or not os.path.isfile(path):
@@ -101,7 +118,8 @@ def list_sessions(sessions_dir: str) -> list[dict]:
             except OSError as exc:
                 log.warning("Sessione illeggibile %s: %s", path, exc)
                 continue
-            result.append({"chat": chat, "file": name, "size": os.path.getsize(path), **summary})
+            result.append({"chat": chat, "file": name, "size": os.path.getsize(path), **summary,
+                           "chiusura": closures.get(name)})
     result.sort(key=lambda s: s["updated"] or "", reverse=True)
     return result
 

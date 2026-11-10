@@ -45,6 +45,21 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(s["models"], ["m1", "m2"])
         self.assertEqual(s["first_request"], "Ci sono novità?")
 
+    def test_closed_conversations_stay_listed_with_reason(self):
+        """Dopo una chiusura (pi_harness) la vecchia trascrizione resta, con costi e motivo."""
+        chat = os.path.join(self.dir, "chat-1")
+        with open(os.path.join(chat, "t.jsonl"), "w") as f:
+            f.write(json.dumps(ENTRIES[0]) + "\n")
+        with open(os.path.join(chat, "conversazione.json"), "w") as f:
+            json.dump({"chiusure": [{"data": "2026-11-10T10:00:00+0100", "motivo": "inattività",
+                                     "trascrizione": "s.jsonl"}]}, f)
+        by_file = {s["file"]: s for s in dashboard.list_sessions(self.dir)}
+        self.assertEqual(set(by_file), {"s.jsonl", "t.jsonl"})
+        self.assertEqual(by_file["s.jsonl"]["chiusura"], {"data": "2026-11-10T10:00:00+0100", "motivo": "inattività"})
+        self.assertAlmostEqual(by_file["s.jsonl"]["cost"], 0.015)
+        self.assertIsNone(by_file["t.jsonl"]["chiusura"])  # conversazione in corso
+        self.assertIsNone(dashboard.read_session(self.dir, "chat-1", "conversazione.json"))
+
     def test_truncated_line_is_kept_as_invalid(self):
         entries = dashboard.read_session(self.dir, "chat-1", "s.jsonl")
         self.assertEqual(entries[-1], {"type": "invalid", "raw": "{troncata"})

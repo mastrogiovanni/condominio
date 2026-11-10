@@ -36,6 +36,29 @@ PI_TIMEOUT = float(os.getenv("PI_TIMEOUT", "300"))      # secondi massimi per un
 PI_IDLE_TIMEOUT = float(os.getenv("PI_IDLE_TIMEOUT", "900"))  # chiude i processi inattivi
 PI_MAX_PROCESSES = int(os.getenv("PI_MAX_PROCESSES", "10"))
 
+# --- Chiusura delle conversazioni ---------------------------------------------------------
+# Una conversazione si chiude "in ritardo", all'arrivo del messaggio successivo: se il condomino
+# ha già avuto quello che cercava (uno strumento conclusivo è andato a buon fine) e sono passati
+# almeno CONVERSATION_CLOSE_AFTER_RESULT secondi, oppure comunque dopo CONVERSATION_CLOSE_AFTER_IDLE
+# secondi di silenzio. Chiudere = far ripartire Pi senza --continue: nuova trascrizione, al modello
+# arriva solo l'identità (identita-portale.json, iniettata da harness/cedhouse.ts), non la storia.
+# Le trascrizioni precedenti restano nella cartella della chat (dashboard: storia e costi).
+CLOSE_AFTER_RESULT = float(os.getenv("CONVERSATION_CLOSE_AFTER_RESULT", "180"))
+CLOSE_AFTER_IDLE = float(os.getenv("CONVERSATION_CLOSE_AFTER_IDLE", "1800"))
+CONVERSATION_STATE_FILE = "conversazione.json"
+MAX_CLOSURES_KEPT = 200
+# Strumenti che, andati a buon fine, danno al condomino il risultato che cercava: dati del
+# portale, documenti, bozza di e-mail, segnalazione creata o controllata. Non conclusivi:
+# identificazione ed elenchi/ricerche che preparano la risposta.
+CONCLUDING_TOOLS = frozenset({
+    "leggi_documento",
+    "portale_rate_da_pagare", "portale_versamenti", "portale_ultima_detrazione_fiscale",
+    "portale_regolamento_condominio", "portale_scarica_documento", "portale_spese_gestione",
+    "portale_preventivo_consuntivo", "portale_elenco_fatture", "portale_fornitori_condominio",
+    "prepara_email_dati_personali",
+    "segnala_guasto", "stato_segnalazioni",
+})
+
 # --- OpenRouter: solo provider a conservazione zero (SECURITY.md, "Zero Data Retention") ---------
 # Pi manda compat.openRouterRouting così com'è nel campo "provider" di ogni richiesta a OpenRouter;
 # a livello di provider vale per tutti i modelli openrouter/*. OpenRouter rifiuta la richiesta
@@ -132,6 +155,11 @@ class PiResult:
     tokens_out: int | None = None
     cost: float | None = None
     tools: list[str] = field(default_factory=list)
+    concluding_tool: str | None = None  # ultimo strumento conclusivo andato a buon fine nel turno
+
+
+def _iso(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ts))
 
 
 def _describe_tool_call(name: str, args: dict | None) -> str:
@@ -178,6 +206,7 @@ class PiSession:
         self.lock = asyncio.Lock()
         self.last_used = time.monotonic()
         self.session_dir = os.path.join(PI_AGENT_DIR, "sessions", f"chat-{chat_id}")
+        self.state_file = os.path.join(self.session_dir, CONVERSATION_STATE_FILE)
 
     @property
     def alive(self) -> bool:
@@ -199,10 +228,82 @@ class PiSession:
             # Niente bash/edit/write/...: solo gli strumenti di sola lettura del condominio
             "--tools", PI_TOOLS,
             "--system-prompt", os.path.join(HARNESS_DIR, "system.md"),
-            # Sessione persistente separata per ogni chat
-            "--session-dir", self.session_dir, "--continue",
+            # Sessione persistente separata per ogni chat; dopo una chiusura si parte da una nuova
+            "--session-dir", self.session_dir,
+            *([] if self.load_state().get("nuova") else ["--continue"]),
         ]
         return cmd
+
+    # --- Stato della conversazione (conversazione.json nella cartella della chat) -----------
+
+    def load_state(self) -> dict:
+        try:
+            with open(self.state_file, encoding="utf-8") as f:
+                state = json.load(f)
+            return state if isinstance(state, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def save_state(self, state: dict) -> None:
+        os.makedirs(self.session_dir, exist_ok=True)
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.state_file)
+
+    def _last_transcript(self) -> tuple[str, float] | None:
+        """Trascrizione più recente (quella che Pi riprende con --continue) e sua modifica."""
+        try:
+            files = [os.path.join(self.session_dir, n) for n in os.listdir(self.session_dir) if n.endswith(".jsonl")]
+            return max(((p, os.path.getmtime(p)) for p in files), key=lambda x: x[1], default=None)
+        except OSError:
+            return None
+
+    def close_reason(self, now: float | None = None) -> str | None:
+        """Motivo per chiudere la conversazione in corso prima del nuovo messaggio, o None."""
+        state = self.load_state()
+        if state.get("nuova"):
+            return None  # già chiusa: la prossima risposta parte da una trascrizione nuova
+        last = self._last_transcript()
+        if last is None:
+            return None  # nessuna conversazione da chiudere
+        now = time.time() if now is None else now
+        # Ultima attività: quella registrata, o la data della trascrizione (chat precedenti)
+        quiet = now - float(state.get("ultima_attivita") or last[1])
+        if state.get("conclusa_da") and quiet >= CLOSE_AFTER_RESULT:
+            return f"risultato: {state['conclusa_da']}"
+        if quiet >= CLOSE_AFTER_IDLE:
+            return "inattività"
+        return None
+
+    async def close_conversation(self, reason: str) -> None:
+        """Chiude la conversazione: il prossimo avvio di Pi crea una nuova trascrizione.
+
+        Le trascrizioni restano dove sono (storia e costi nella dashboard); identità e limiti
+        (identita-portale.json, e-mail, segnalazioni) sono file a parte e non cambiano."""
+        if self.alive:
+            self.stop()
+            await self.process.wait()
+        last = self._last_transcript()
+        state = self.load_state()
+        closures = (state.get("chiusure") or [])[-(MAX_CLOSURES_KEPT - 1):]
+        closures.append({"data": _iso(time.time()), "motivo": reason,
+                         "trascrizione": os.path.basename(last[0]) if last else None})
+        self.save_state({"nuova": True, "chiusure": closures})
+        log.info("Conversazione chiusa [chat %s] (%s): la prossima risposta parte senza la storia",
+                 self.chat_id, reason)
+
+    def _record_turn(self, result: "PiResult") -> None:
+        state = self.load_state()
+        state["ultima_attivita"] = time.time()
+        if result.text is not None:
+            state.pop("nuova", None)  # la nuova trascrizione esiste: d'ora in poi --continue
+            # Conta solo l'ultima risposta: se era una domanda di chiarimento si aspetta l'inattività
+            if result.concluding_tool:
+                state["conclusa_da"] = result.concluding_tool
+            else:
+                state.pop("conclusa_da", None)
+        self.save_state(state)
 
     async def start_process(self):
         """Avvia Pi in modalità RPC persistente se non è già attivo."""
@@ -245,6 +346,9 @@ class PiSession:
         """Invia un messaggio a Pi e restituisce la risposta o il motivo dell'errore."""
         async with self.lock:
             self.last_used = time.monotonic()
+            reason = self.close_reason()
+            if reason:
+                await self.close_conversation(reason)
             await self.start_process()
 
             request_id = uuid.uuid4().hex
@@ -252,18 +356,24 @@ class PiSession:
             await self._send({"id": request_id, "type": "prompt", "message": prompt})
 
             try:
-                return await asyncio.wait_for(self._read_until_done(request_id), PI_TIMEOUT)
+                result = await asyncio.wait_for(self._read_until_done(request_id), PI_TIMEOUT)
             except asyncio.TimeoutError:
                 # Lo stream è in uno stato indefinito: meglio riavviare Pi al prossimo messaggio
                 log.error("Timeout (%ss) in attesa di Pi: termino il processo", PI_TIMEOUT)
                 self.stop()
-                return PiResult(error=f"timeout dopo {PI_TIMEOUT:.0f} s")
+                result = PiResult(error=f"timeout dopo {PI_TIMEOUT:.0f} s")
             finally:
                 self.last_used = time.monotonic()
+            try:
+                self._record_turn(result)
+            except OSError as e:
+                log.warning("Stato della conversazione non salvato [chat %s]: %s", self.chat_id, e)
+            return result
 
     async def _read_until_done(self, request_id: str) -> PiResult:
         """Legge gli eventi JSONL di Pi fino ad agent_end e restituisce l'esito."""
         tools: list[str] = []
+        concluding: str | None = None
         while True:
             raw = await self.process.stdout.readline()
             if not raw:
@@ -297,6 +407,8 @@ class PiSession:
                 level = logging.WARNING if event.get("isError") else logging.INFO
                 log.log(level, "PI TOOL RESULT: %s (error=%s) %s", event.get("toolName"),
                         event.get("isError"), result[:500] + ("…" if len(result) > 500 else ""))
+                if not event.get("isError") and event.get("toolName") in CONCLUDING_TOOLS:
+                    concluding = event.get("toolName")
 
             elif etype == "extension_ui_request":
                 # Nessuna UI interattiva: annulla i dialoghi che altrimenti bloccherebbero Pi
@@ -323,7 +435,7 @@ class PiSession:
                          response, last.get("model"), usage.get("input"), usage.get("output"),
                          usage.get("cost", {}).get("total"))
                 return PiResult(
-                    text=response, model=last.get("model"), tools=tools,
+                    text=response, model=last.get("model"), tools=tools, concluding_tool=concluding,
                     tokens_in=usage.get("input"), tokens_out=usage.get("output"),
                     cost=usage.get("cost", {}).get("total"),
                 )

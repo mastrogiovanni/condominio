@@ -87,6 +87,25 @@ Message statuses in `messages.status`: `processing`, and the final states `answe
   (defined in `guard.ts`, confined to `documenti/`, `.md`/`.txt` only), plus `identifica_condomino` and
   `portale_*` when CedHouse is enabled, `segnala_guasto` and `stato_segnalazioni` when Gestendo is enabled.
 
+##### Closing conversations (`PiSession.close_reason()`, `close_conversation()`)
+
+To keep the history sent to the model short, a conversation is closed once the resident has what they
+asked for. The close happens late, when the next message arrives, so a quick follow-up keeps its context:
+
+- **after a result**: the last reply used a concluding tool successfully (`CONCLUDING_TOOLS`: `leggi_documento`,
+  the `portale_*` data tools, `prepara_email_dati_personali`, `segnala_guasto`, `stato_segnalazioni`) and at
+  least `CONVERSATION_CLOSE_AFTER_RESULT` seconds (180) have passed. Identification, listings and searches do
+  not conclude; a reply that ends with a question resets the flag;
+- **after silence**: at least `CONVERSATION_CLOSE_AFTER_IDLE` seconds (1800) since the last reply.
+
+Closing stops the Pi process and starts the next one without `--continue`, so Pi writes a new transcript and
+the model sees no earlier messages. Only the identity reaches it, through `harness/cedhouse.ts`
+(`identita-portale.json` in the system prompt); attempt counters, the e-mail log and fault reports are
+separate files and are not reset. Old transcripts are never moved or deleted: the dashboard keeps showing
+them with their costs. State lives in `conversazione.json` in the chat folder: `ultima_attivita`,
+`conclusa_da`, `nuova` (the next start skips `--continue` until the first successful reply) and `chiusure`
+(last 200: date, reason, closed transcript).
+
 #### CedHouse MCP server (`mcp/`)
 
 `harness/cedhouse.ts` is a minimal MCP client on stdio that starts `cedhouse-mcp`. After the resident
@@ -265,7 +284,7 @@ response has `Cache-Control: no-store`.
 | GET | `/admin.css`, `/admin.js` | Shared style and menu (only these two names) |
 | GET | `/api/status` | `{"state", "qr", "me", "allowlist_configured"` (WhatsApp)`, "telegram": {"state","username"}, "web": {"state"}, "database": bool}`; a channel whose KV entry has expired reports `"disabled"` |
 | GET | `/sessioni` | `web/sessions.html`: Dettaglio sessioni, Pi session inspector |
-| GET | `/api/sessions` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost"}]`, newest first |
+| GET | `/api/sessions` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost","chiusura"}]`, newest first; `chiusura` = `{"data","motivo"}` for a closed conversation, `null` for the current one |
 | GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries], "identity": {"soggetto","condominio","tentativi","data"} \| null, "can_clear": bool}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
 | GET | `/conversazioni` | `web/conversations.html`: the same sessions as plain text, resident ↔ bot |
 | GET | `/api/conversations/{chat}/{file}` | `{"messages": [{"role": "user"\|"bot", "text", "timestamp", "error"?}]}`: each request and the final reply only (no tools, reasoning or intermediate text) |
@@ -290,7 +309,7 @@ otherwise it would rewrite the identity and the context it holds in memory (`409
 |---|---|
 | `nats-data` | JetStream streams `CONDOMINIO_IN`, `CONDOMINIO_OUT`, `CONDOMINIO_EMAIL` and consumer state |
 | `db-data` | `messages` table: the dedup registry (`msg_id` unique) and the history shown in the dashboard |
-| `pi-agent` | Pi configuration and per-chat sessions, CedHouse identity and Gestendo reports per chat |
+| `pi-agent` | Pi configuration and per-chat sessions (one transcript per conversation, closed ones kept), `conversazione.json`, CedHouse identity and Gestendo reports per chat |
 | `whatsapp-auth` | Baileys session (deleted automatically when the device is unlinked from the phone) |
 | `webchat-data` | Web chat histories and the cookie signing secret |
 | `traefik-certs` | `acme.json` |
