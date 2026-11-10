@@ -10,7 +10,14 @@ Configurazione (variabili d'ambiente o file .env nella cartella mcp/):
   CEDHOUSE_CONDOMINIO                     condominio predefinito (nome o id)
   CEDHOUSE_SOGGETTO                       limita i dati personali a un solo condomino
   CEDHOUSE_SOLO_DATI_PERSONALI            true = nasconde gli strumenti con dati di tutti
-  CEDHOUSE_DOWNLOAD_DIR                   dove salvare i file scaricati
+  CEDHOUSE_DOWNLOAD_DIR                   dove salvare i file scaricati (se manca CONDOMINIO_DOCUMENTS_DIR)
+
+Documenti scaricati (documents.py): archivio in Redis e conversione in Markdown con il modello.
+  REDIS_URL                               es. redis://redis:6379/0 (vuota: nessun archivio)
+  CONDOMINIO_DOCUMENTS_DIR                volume dei file, uno per UUID (<uuid>.pdf, <uuid>.md)
+  OPENROUTER_API_KEY                      chiave per la conversione in Markdown
+  CONDOMINIO_CONVERSION_MODEL             modello OpenRouter (default google/gemini-3.1-flash-lite)
+  CONDOMINIO_CHAT_ID                      chat che ha chiesto il documento (salvata in Redis)
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ from pydantic import Field
 
 from . import openbao_env as _openbao
 from . import parsers as P
+from .documents import Documento, DocumentStore
 from .client import DEFAULT_BASE_URL, CedHouseClient, CedHouseError
 
 log = logging.getLogger("cedhouse_mcp")
@@ -215,63 +223,59 @@ async def _all_docs(c: CedHouseClient, cartella: str | None = None) -> list[dict
     return [d for d in docs if _visibile(d)]
 
 
-def _safe_name(name: str) -> str:
-    name = re.sub(r"[^\w.\- ]+", "_", name, flags=re.UNICODE).strip() or "documento"
-    return name[:120]
+# --- Archivio dei documenti scaricati (documents.py: Redis + volume + Markdown) -------------
+
+RICHIEDENTE = SOGGETTO_BLOCCATO or "Amministratore"
+CHAT_ID = os.environ.get("CONDOMINIO_CHAT_ID", "")
+_store: DocumentStore | None = None
 
 
-def _pdf_text(data: bytes, max_chars: int) -> tuple[str, int | None]:
-    try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        parts = []
-        for page in reader.pages:
-            parts.append(page.extract_text() or "")
-            if sum(len(p) for p in parts) > max_chars:
-                break
-        return "\n".join(parts).strip()[:max_chars], len(reader.pages)
-    except Exception as e:  # PDF corrotti o cifrati
-        log.warning("estrazione testo PDF fallita: %s", e)
-        return "", None
+def store() -> DocumentStore:
+    global _store
+    if _store is None:
+        _store = DocumentStore.from_env(DOWNLOAD_DIR)
+    return _store
 
 
-def _ext_for(mime: str, nome: str) -> str:
-    if "." in nome[-6:]:
-        return ""
-    return {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png"}.get(mime, "")
+async def _documento_allegato(att_id: str, nome: str, ext: str | None, condominio: str | None,
+                              cond_nome: str, richiesto_da: str) -> Documento:
+    """Allegato dell'archivio del portale, passando dall'archivio dei documenti scaricati.
+    Chi chiama deve aver già verificato che il documento sia consultabile."""
+    c = client()
+
+    async def fetch():
+        async with c.lock:
+            await c.use_condominio(_cond(condominio))
+            data, mime = await c.download_attachment(att_id, nome, ext or (Path(nome).suffix or ".pdf"))
+        return data, mime, nome
+
+    return await store().get(
+        identita={"portale": "cedhouse", "id_allegato": att_id.lower()},
+        sorgente={"metodo": "scarica_documento",
+                  "parametri": {"id_allegato": att_id, "nome": nome, "condominio": cond_nome},
+                  "richiesto_da": richiesto_da},
+        fetch=fetch, richiedente=RICHIEDENTE, chat_id=CHAT_ID,
+    )
 
 
-async def _save_and_describe(
-    data: bytes, mime: str, nome: str, prefix: str, estrai_testo: bool, max_caratteri: int, allega_file: bool
-) -> list[mt.TextContent | mt.EmbeddedResource]:
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    path = DOWNLOAD_DIR / f"{prefix}_{_safe_name(nome)}{_ext_for(mime, nome)}"
-    path.write_bytes(data)
-    info: dict[str, Any] = {
-        "file": str(path),
-        "nome": nome,
-        "mime": mime,
-        "dimensione_byte": len(data),
-    }
-    if estrai_testo and mime == "application/pdf":
-        testo, pagine = _pdf_text(data, max_caratteri)
-        info["pagine"] = pagine
-        info["testo"] = testo or None
-        if not testo:
-            info["nota"] = (
-                "PDF senza testo estraibile (probabilmente una scansione): inviare il file, oppure "
-                "richiamare con allega_file=true per leggerlo come documento."
-            )
+def _describe(doc: Documento, estrai_testo: bool, max_caratteri: int, allega_file: bool) -> list[mt.TextContent | mt.EmbeddedResource]:
+    info: dict[str, Any] = {"file": doc.file_originale, **doc.info()}
+    if estrai_testo:
+        info["testo"] = doc.markdown[:max_caratteri] or None
+        info["troncato"] = len(doc.markdown) > max_caratteri
+        if not doc.markdown:
+            info["nota"] = ("Non è stato possibile ricavare il testo del documento: "
+                            "suggerire di aprirlo dal portale o di chiederlo all'amministratore.")
     blocks: list[mt.TextContent | mt.EmbeddedResource] = [
         mt.TextContent(type="text", text=json.dumps(info, ensure_ascii=False, indent=1))
     ]
     if allega_file:
+        path = Path(doc.file_originale)
         blocks.append(
             mt.EmbeddedResource(
                 type="resource",
                 resource=mt.BlobResourceContents(
-                    uri=path.as_uri(), mime_type=mime, blob=base64.b64encode(data).decode()
+                    uri=path.as_uri(), mime_type=doc.mime, blob=base64.b64encode(path.read_bytes()).decode()
                 ),
             )
         )
@@ -446,21 +450,36 @@ async def estratto_rate_pdf(
         async with c.lock:
             cond = await c.use_condominio(_cond(condominio))
             sogg_q = _soggetto_effettivo(soggetto)
-            if sogg_q:
-                sogg = await c.resolve_soggetto(sogg_q)
-                await c.set_soggetto(sogg["id"])
-                await c.get("controllers/rateAltriSog.php")
-                data, nome = await c.print_pdf("o"), f"Riepilogo rate {sogg['nome']}"
-            else:
-                await c.get("controllers/ratePers2.php")
-                data, nome = await c.print_pdf("p"), "Riepilogo rate personali"
+            sogg = await c.resolve_soggetto(sogg_q) if sogg_q else None
     except ToolError:
         raise
     except Exception as e:
         raise _err(e) from e
-    return await _save_and_describe(
-        data, "application/pdf", f"{nome} - {cond['nome']}", date.today().isoformat(), False, 0, allega_file
-    )
+    nome = f"Riepilogo rate {sogg['nome'] if sogg else 'personali'} - {cond['nome']}.pdf"
+
+    async def fetch():
+        async with c.lock:
+            await c.use_condominio(_cond(condominio))
+            if sogg:
+                await c.set_soggetto(sogg["id"])
+                await c.get("controllers/rateAltriSog.php")
+                return await c.print_pdf("o"), "application/pdf", nome
+            await c.get("controllers/ratePers2.php")
+            return await c.print_pdf("p"), "application/pdf", nome
+
+    oggi = date.today().isoformat()  # il riepilogo cambia nel tempo: uno al giorno
+    try:
+        doc = await store().get(
+            identita={"portale": "cedhouse", "estratto_rate": sogg["id"] if sogg else "personali",
+                      "condominio": cond["nome"], "data": oggi},
+            sorgente={"metodo": "estratto_rate_pdf",
+                      "parametri": {"soggetto": sogg["nome"] if sogg else None, "condominio": cond["nome"]},
+                      "data": oggi},
+            fetch=fetch, richiedente=RICHIEDENTE, chat_id=CHAT_ID,
+        )
+    except Exception as e:
+        raise _err(e) from e
+    return _describe(doc, False, 0, allega_file)
 
 
 # ---------------------------------------------------------------------------
@@ -551,12 +570,12 @@ async def scarica_documento(
     max_caratteri: Annotated[int, Field(ge=0, le=100_000)] = MAX_TEXT,
     allega_file: Annotated[bool, Field(description="Restituire anche il file come risorsa incorporata")] = False,
 ) -> list[mt.TextContent | mt.EmbeddedResource]:
-    """Scarica un allegato dall'archivio documenti, lo salva in locale (percorso nel campo
-    'file', da usare per inviarlo) e, se è un PDF, ne estrae il testo."""
+    """Scarica un allegato dall'archivio documenti e ne restituisce il testo in Markdown (anche
+    dei PDF scansionati). I documenti già scaricati vengono ripresi dall'archivio locale."""
     c = client()
     try:
         async with c.lock:
-            await c.use_condominio(_cond(condominio))
+            cond = await c.use_condominio(_cond(condominio))
             doc = None
             if SOLO_PERSONALI or not nome:
                 docs = await _all_docs(c)  # già filtrati per visibilità
@@ -566,12 +585,15 @@ async def scarica_documento(
             att = next((a for a in (doc or {}).get("allegati", []) if a["id"].lower() == id_allegato.lower()), None)
             nome_file = nome or (att["nome"] if att else id_allegato)
             ext = (att["estensione"] if att else None) or (Path(nome_file).suffix or ".pdf")
-            data, mime = await c.download_attachment(id_allegato, nome_file, ext)
     except ToolError:
         raise
     except Exception as e:
         raise _err(e) from e
-    return await _save_and_describe(data, mime, nome_file, id_allegato[:8], estrai_testo, max_caratteri, allega_file)
+    try:
+        documento = await _documento_allegato(id_allegato, nome_file, ext, condominio, cond["nome"], "scarica_documento")
+    except Exception as e:
+        raise _err(e) from e
+    return _describe(documento, estrai_testo, max_caratteri, allega_file)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -618,12 +640,16 @@ async def ultima_detrazione_fiscale(
             docs.sort(key=lambda d: d["data"] or "", reverse=True)
             doc = docs[0]
             att = doc["allegati"][0]
-            data, mime = await c.download_attachment(att["id"], att["nome"], att["estensione"])
     except ToolError:
         raise
     except Exception as e:
         raise _err(e) from e
-    blocks = await _save_and_describe(data, mime, att["nome"], f"{doc['data']}_{(doc.get('destinatario') or 'condominio')}", True, 4000, allega_file)
+    try:
+        documento = await _documento_allegato(att["id"], att["nome"], att["estensione"], condominio, cond["nome"],
+                                              "ultima_detrazione_fiscale")
+    except Exception as e:
+        raise _err(e) from e
+    blocks = _describe(documento, True, 4000, allega_file)
     meta = json.loads(blocks[0].text)
     meta.update(
         {
@@ -665,15 +691,20 @@ async def regolamento_condominio(
                         if "regolament" in P.normalize_name(names):
                             docs.append(d)
             docs = [d for d in docs if _visibile(d) and d["allegati"]]
-            files = []
+            scelti = []
             seen = set()
             for d in sorted(docs, key=lambda x: x["data"] or "", reverse=True):
                 for a in d["allegati"]:
-                    if a["nome"] in seen or len(files) >= 3:
+                    if a["nome"] in seen or len(scelti) >= 3:
                         continue
                     seen.add(a["nome"])
-                    data, mime = await c.download_attachment(a["id"], a["nome"], a["estensione"])
-                    files.append((d, a, data, mime))
+                    scelti.append((d, a))
+    except Exception as e:
+        raise _err(e) from e
+    try:
+        files = [(d, a, await _documento_allegato(a["id"], a["nome"], a["estensione"], condominio, cond["nome"],
+                                                  "regolamento_condominio"))
+                 for d, a in scelti]
     except Exception as e:
         raise _err(e) from e
     if not files:
@@ -687,25 +718,22 @@ async def regolamento_condominio(
             ),
             "cartelle_disponibili": [f["nome"] for f in tree],
         }
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     risultati = []
-    for d, a, data, mime in files:
-        path = DOWNLOAD_DIR / f"regolamento_{a['id'][:8]}_{_safe_name(a['nome'])}{_ext_for(mime, a['nome'])}"
-        path.write_bytes(data)
-        testo, pagine = _pdf_text(data, 1_000_000) if mime == "application/pdf" else ("", None)
+    for d, a, documento in files:
+        testo = documento.markdown
         item: dict[str, Any] = {
             "titolo": d["titolo"],
             "data": d["data"],
             "allegato": a["nome"],
             "id_allegato": a["id"],
-            "file": str(path),
-            "pagine": pagine,
+            "uuid_documento": documento.uuid,
+            "file": documento.file_originale,
+            "pagine": documento.pagine,
         }
         if not testo:
             item["nota"] = (
-                "Il PDF è una scansione senza testo estraibile. Per leggerlo chiamare "
-                f"scarica_documento(id_allegato='{a['id']}', allega_file=true) e consultare il PDF allegato, "
-                "oppure inviare il file al condomino."
+                "Non è stato possibile ricavare il testo del regolamento: suggerire di aprirlo dal "
+                "portale o di chiederlo all'amministratore."
             )
         elif cerca:
             terms = [t for t in P.normalize_name(cerca).split() if len(t) > 2]

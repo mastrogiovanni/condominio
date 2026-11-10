@@ -97,6 +97,39 @@ Tools exposed to the model, prefixed `portale_`: `rate_da_pagare`, `versamenti`,
 `cerca_documenti`, `scarica_documento`, `elenca_gestioni`, `spese_gestione`, `preventivo_consuntivo`,
 `elenco_fatture`, `fornitori_condominio`. Portal API notes are in `mcp/docs/API_CEDHOUSE.md`.
 
+##### Downloaded documents archive (`mcp/src/cedhouse_mcp/documents.py`)
+
+Every file downloaded from the portal (`scarica_documento`, `ultima_detrazione_fiscale`,
+`regolamento_condominio`, `estratto_rate_pdf`) goes through `DocumentStore.get()`. Who may see a
+document is checked by the tool before that call; the archive does not decide permissions.
+
+1. The source (e.g. `{"portale": "cedhouse", "id_allegato": ...}`) is looked up in Redis. If it is
+   there, the Markdown stored in Redis is returned, nothing is downloaded or converted, and
+   `recuperi_archivio` on the document's hash is incremented.
+2. Otherwise the MCP server takes the source's lock (`documento:lock:<sha256>`, expires after 600 s).
+   Other chats asking for the same document meanwhile wait for its result instead of downloading it.
+3. The file is downloaded and saved as `<uuid>.<ext>` in the `documenti-scaricati` volume.
+   Text files (`.md`, `.txt`) are their own Markdown. PDFs and images are converted with one
+   request to the harness model on OpenRouter (Gemini 3.1 Flash-Lite, ZDR routing), which also
+   reads scanned PDFs; if the request fails, pypdf text is used. The Markdown is stored in Redis
+   and as `<uuid>.md`. Conversion runs once per document: an archived document is never sent to
+   the model again, even when only pypdf text was extracted.
+
+Redis keys (AOF persistence):
+
+| Key | Content |
+|---|---|
+| `documento:<uuid>` | hash: `richiedente` (resident or `Amministratore`), `chat_id`, `sorgente` (MCP method and parameters to get it again, JSON), `file_originale`, `file_markdown`, `nome`, `mime`, `conversione` (`originale`, `modello`, `pypdf`, `nessuna`), `modello`, `pagine`, `creato`, `recuperi_archivio` (times served from Redis instead of CedHouse), `ultimo_recupero`... |
+| `documento:<uuid>:markdown` | Markdown text of the document (older documents without it are read from `<uuid>.md` and copied here) |
+| `documento:sorgente:<sha256>` | UUID of the document with that source |
+| `documento:lock:<sha256>` | Lock held while the document is downloaded and converted |
+| `documento:<uuid>:accessi` | JSON list of `{richiedente, chat_id, data, fonte}` (`fonte`: `archivio` = served from Redis, `cedhouse` = downloaded), last 1000 requests |
+
+`pi_harness.py` passes `REDIS_URL`, `CONDOMINIO_DOCUMENTS_DIR`, `CONDOMINIO_CHAT_ID` and
+`CONDOMINIO_CONVERSION_MODEL` (the harness model without the `openrouter/` prefix) to Pi, and
+`harness/cedhouse.ts` passes them, with `OPENROUTER_API_KEY`, to the MCP server. Without `REDIS_URL`
+documents are still downloaded and converted, but not archived; if Redis is down the bot keeps working.
+
 #### Gestendo MCP server (`mcp/`): fault reports
 
 `harness/gestendo.ts` reuses the same MCP client to start `gestendo-mcp` (`GESTENDO_ENABLED=true`, off
@@ -192,6 +225,7 @@ docker compose exec email /app/.venv/bin/python draft_email.py --to a@example.co
 |---|---|---|
 | `nats` | `nats:2.11-alpine` | `-js -sd /data`, volume `nats-data`, monitoring on 8222 (healthcheck only), no published ports |
 | `db` | `postgres:17-alpine` | volume `db-data`, reachable only from the core |
+| `redis` | `redis:7.4-alpine` | AOF persistence (`appendfsync everysec`) plus snapshots, volume `redis-data`, only on the internal `documenti` network shared with the core, no published ports |
 | `traefik` | `traefik:v3.3` | ports 80/443, HTTP→HTTPS redirect, ACME HTTP challenge, routes by Docker labels |
 
 All application containers run as `node`, with `cap_drop: ALL` and `no-new-privileges`. Bots receive
@@ -221,7 +255,7 @@ All responses carry a strict CSP, `X-Content-Type-Options: nosniff` and `Referre
 ### Admin dashboard (`core`, port 8080; only `http://127.0.0.1:8088/`, not exposed on the internet)
 
 Pages share `web/admin.css` and `web/admin.js` (left menu: Home, WhatsApp, Conversazioni, Dettaglio
-sessioni; channel status at the bottom). Read-only except the two `DELETE` calls below; every JSON
+sessioni, Documenti; channel status at the bottom). Read-only except the two `DELETE` calls below; every JSON
 response has `Cache-Control: no-store`.
 
 | Method | Path | Response |
@@ -235,8 +269,16 @@ response has `Cache-Control: no-store`.
 | GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries], "identity": {"soggetto","condominio","tentativi","data"} \| null, "can_clear": bool}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
 | GET | `/conversazioni` | `web/conversations.html`: the same sessions as plain text, resident ↔ bot |
 | GET | `/api/conversations/{chat}/{file}` | `{"messages": [{"role": "user"\|"bot", "text", "timestamp", "error"?}]}`: each request and the final reply only (no tools, reasoning or intermediate text) |
+| GET | `/documenti` | `web/documents.html`: downloaded documents archive, original and Markdown side by side |
+| GET | `/api/documents` | `{"configurato": bool, "documenti": [{"uuid","nome","mime","richiedente","chat_id","sorgente","file_originale","file_markdown","conversione","modello","errore_conversione","pagine","dimensione_byte","creato","recuperi_archivio","ultimo_recupero","accessi"}]}`, newest first; `503` if Redis is down |
+| GET | `/api/documents/{uuid}` | The same fields plus `"markdown"` (text from Redis, else from `<uuid>.md`, or `null`), `"originale_disponibile"` and `"accessi"` (last 200 requests, newest first) |
+| GET | `/api/documents/{uuid}/originale` | The original file. PDF, images and plain text inline (images and text with a sandboxing CSP); anything else, or `?scarica=1`, as an attachment. Always `nosniff` |
+| GET | `/api/documents/{uuid}/markdown` | The Markdown version as a `.md` attachment |
 | DELETE | `/api/chats/{chat}/identity` | Removes only `identita-portale.json`: `{"removed": bool}` |
 | DELETE | `/api/chats/{chat}/messages` | Removes every Pi transcript (`*.jsonl`) of the chat; identity and fault reports stay: `{"removed_files": n}` |
+
+The document endpoints accept only lowercase UUIDs and read only `<uuid>.<ext>` files inside
+`CONDOMINIO_DOCUMENTS_DIR`: the paths stored in Redis are never opened as they are.
 
 Both `DELETE`s accept only `chat-<id>` folders, refuse other origins (`Origin` / `Sec-Fetch-Site`, `403`) and run
 inside `SessionPool.exclusive()`: the chat's Pi process is stopped and kept stopped while the files go,
@@ -252,4 +294,6 @@ otherwise it would rewrite the identity and the context it holds in memory (`409
 | `whatsapp-auth` | Baileys session (deleted automatically when the device is unlinked from the phone) |
 | `webchat-data` | Web chat histories and the cookie signing secret |
 | `traefik-certs` | `acme.json` |
+| `redis-data` | Redis AOF and snapshots: metadata of the downloaded documents |
+| `documenti-scaricati` | Downloaded documents: `<uuid>.<ext>` (original) and `<uuid>.md` (Markdown) |
 | `documenti/` (bind, read-only) | Knowledge base: `avvisi/`, `regolamento/`, `spese-e-scadenze/`, `verbali-assemblee/` |

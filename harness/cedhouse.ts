@@ -61,7 +61,9 @@ const MAX_EMAILS_PER_DAY = 5;
 const EMAIL_TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 240_000; // la prima ricerca nell'archivio documenti può durare un minuto
 const PASSTHROUGH_ENV = ["PATH", "HOME", "LANG", "TZ", "CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD",
-  "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL"];
+  "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL",
+  // Archivio dei documenti scaricati e conversione in Markdown (mcp/src/cedhouse_mcp/documents.py)
+  "REDIS_URL", "CONDOMINIO_DOCUMENTS_DIR", "CONDOMINIO_CHAT_ID", "CONDOMINIO_CONVERSION_MODEL", "OPENROUTER_API_KEY"];
 
 // ---------------------------------------------------------------------------
 // Client MCP minimale (JSON-RPC 2.0, una riga JSON per messaggio, su stdio)

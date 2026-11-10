@@ -1,5 +1,6 @@
 """Interfaccia di amministrazione: home con le spiegazioni, collegamento a WhatsApp (QR),
-conversazioni in solo testo, dettaglio delle sessioni Pi. Pagine in web/, menu comune in admin.js.
+conversazioni in solo testo, dettaglio delle sessioni Pi, documenti scaricati dal portale (Redis e
+volume dei file, vedi mcp/src/cedhouse_mcp/documents.py). Pagine in web/, menu comune in admin.js.
 
 Le uniche scritture: cancellare l'identità CedHouse di una chat o la sua trascrizione Pi."""
 import asyncio
@@ -22,6 +23,7 @@ WHATSAPP_HTML = os.path.join(WEB_DIR, "whatsapp.html")
 ASSETS = {"admin.css": "text/css", "admin.js": "text/javascript"}
 SESSIONS_HTML = os.path.join(WEB_DIR, "sessions.html")
 CONVERSATIONS_HTML = os.path.join(WEB_DIR, "conversations.html")
+DOCUMENTS_HTML = os.path.join(WEB_DIR, "documents.html")
 IDENTITY_FILE = "identita-portale.json"  # scritto da harness/cedhouse.ts
 CHAT_PREFIX = "chat-"  # cartelle create da pi_harness.PiSession
 # Nomi ammessi nelle URL delle sessioni: niente "/", "..", né file diversi dai .jsonl di Pi
@@ -198,6 +200,129 @@ def clear_messages(sessions_dir: str, chat: str) -> int | None:
     return removed
 
 
+# --- Documenti scaricati (scritti dal server MCP, qui solo letti) -----------------------------
+
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_DOC_KEY_RE = re.compile(r"^documento:([0-9a-f-]{36})$")
+# Tipi che il browser può mostrare senza eseguire niente: il resto si scarica come allegato
+INLINE_MIME = {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "text/plain",
+               "text/markdown", "text/csv"}
+MAX_ACCESSI_SHOWN = 200
+
+
+def _decode(h: dict) -> dict:
+    return {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
+            for k, v in h.items()}
+
+
+class DocumentArchive:
+    """Lettura dell'archivio dei documenti scaricati: metadati e Markdown in Redis, file nel volume."""
+
+    def __init__(self, redis_client, base_dir: str):
+        self.redis = redis_client
+        self.base_dir = os.path.realpath(base_dir)
+
+    @classmethod
+    def from_env(cls) -> "DocumentArchive | None":
+        url, base = os.getenv("REDIS_URL"), os.getenv("CONDOMINIO_DOCUMENTS_DIR")
+        if not url or not base:
+            return None
+        import redis.asyncio as redis_async
+        return cls(redis_async.from_url(url, socket_timeout=10, socket_connect_timeout=5), base)
+
+    @staticmethod
+    def _meta(h: dict) -> dict:
+        h = _decode(h)
+        try:
+            sorgente = json.loads(h.get("sorgente") or "{}")
+        except json.JSONDecodeError:
+            sorgente = {"non_leggibile": h.get("sorgente")}
+        return {
+            "uuid": h.get("uuid"), "nome": h.get("nome"), "mime": h.get("mime"),
+            "richiedente": h.get("richiedente"), "chat_id": h.get("chat_id"), "sorgente": sorgente,
+            "file_originale": h.get("file_originale"), "file_markdown": h.get("file_markdown"),
+            "conversione": h.get("conversione"), "modello": h.get("modello"),
+            "errore_conversione": h.get("errore_conversione") or None,
+            "pagine": int(h["pagine"]) if (h.get("pagine") or "").isdigit() else None,
+            "dimensione_byte": int(h["dimensione_byte"]) if (h.get("dimensione_byte") or "").isdigit() else None,
+            "creato": h.get("creato"),
+            # Volte in cui il documento è stato restituito da Redis invece che riscaricato da CedHouse
+            "recuperi_archivio": int(h["recuperi_archivio"]) if (h.get("recuperi_archivio") or "").isdigit() else 0,
+            "ultimo_recupero": h.get("ultimo_recupero") or None,
+        }
+
+    async def list(self) -> list[dict]:
+        uuids = []
+        async for key in self.redis.scan_iter(match="documento:*", count=500):
+            m = _DOC_KEY_RE.match(key.decode() if isinstance(key, bytes) else key)
+            if m:
+                uuids.append(m.group(1))
+        out = []
+        for uid in uuids:
+            h = await self.redis.hgetall(f"documento:{uid}")
+            if h:
+                meta = self._meta(h)
+                meta["accessi"] = await self.redis.llen(f"documento:{uid}:accessi")
+                out.append(meta)
+        return sorted(out, key=lambda d: d.get("creato") or "", reverse=True)
+
+    def _file(self, stored: str | None, uid: str) -> str | None:
+        """Percorso del file nel volume: solo <uuid>.<estensione> dentro la cartella dei documenti."""
+        name = os.path.basename(stored or "")
+        if not re.fullmatch(re.escape(uid) + r"\.[A-Za-z0-9]{1,8}", name):
+            return None
+        path = os.path.realpath(os.path.join(self.base_dir, name))
+        if os.path.dirname(path) != self.base_dir or not os.path.isfile(path):
+            return None
+        return path
+
+    async def get(self, uid: str) -> dict | None:
+        if not _UUID_RE.match(uid):
+            return None
+        h = await self.redis.hgetall(f"documento:{uid}")
+        if not h:
+            return None
+        meta = self._meta(h)
+        md = await self.redis.get(f"documento:{uid}:markdown")
+        if md is not None:
+            meta["markdown"] = md.decode("utf-8", errors="replace") if isinstance(md, bytes) else md
+        else:  # documenti archiviati prima che il Markdown andasse in Redis
+            path = self._file(meta["file_markdown"], uid)
+            meta["markdown"] = (await asyncio.to_thread(_read_text, path)) if path else None
+        meta["originale_disponibile"] = self._file(meta["file_originale"], uid) is not None
+        raw = await self.redis.lrange(f"documento:{uid}:accessi", -MAX_ACCESSI_SHOWN, -1)
+        accessi = []
+        for a in raw:
+            try:
+                accessi.append(json.loads(a))
+            except (json.JSONDecodeError, TypeError):
+                continue
+        meta["accessi"] = list(reversed(accessi))  # più recenti prima
+        return meta
+
+    async def original(self, uid: str) -> tuple[str, str, str] | None:
+        """-> (percorso, mime, nome) del file originale."""
+        if not _UUID_RE.match(uid):
+            return None
+        h = await self.redis.hgetall(f"documento:{uid}")
+        if not h:
+            return None
+        meta = self._meta(h)
+        path = self._file(meta["file_originale"], uid)
+        return (path, meta["mime"] or "application/octet-stream", meta["nome"] or os.path.basename(path)) if path else None
+
+
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _content_disposition(kind: str, filename: str) -> str:
+    from urllib.parse import quote
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]+', "_", filename)[:150] or "documento"
+    return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename[:150])}"
+
+
 def _json_default(value):
     if isinstance(value, datetime):
         return value.isoformat()
@@ -217,10 +342,12 @@ def _same_origin(request: web.Request) -> bool:
     return urlsplit(origin).netloc == request.host
 
 
-def build_app(get_status, sessions_dir: str | None = None, pool=None) -> web.Application:
+def build_app(get_status, sessions_dir: str | None = None, pool=None,
+              documents: DocumentArchive | None = None) -> web.Application:
     """`get_status` restituisce (anche come coroutine) lo stato dei canali mostrato dalla pagina;
     `sessions_dir` è la cartella delle sessioni di Pi (una sottocartella per chat); `pool` è il
-    SessionPool del core: serve a fermare Pi di una chat prima di cancellarne i file."""
+    SessionPool del core: serve a fermare Pi di una chat prima di cancellarne i file;
+    `documents` è l'archivio dei documenti scaricati (None se Redis non è configurato)."""
 
     def page(path):
         async def handler(_request):
@@ -295,6 +422,57 @@ def build_app(get_status, sessions_dir: str | None = None, pool=None) -> web.App
     async def delete_messages(request):
         return _json({"removed_files": await _clear(request, clear_messages, "messaggi")})
 
+    def _archive():
+        if documents is None:
+            raise web.HTTPServiceUnavailable(text="archivio dei documenti non configurato (REDIS_URL)")
+        return documents
+
+    async def _archive_call(coro):
+        try:
+            return await coro
+        except web.HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 - Redis giù: errore leggibile, non un 500 muto
+            log.warning("Archivio dei documenti non raggiungibile: %s", e)
+            raise web.HTTPServiceUnavailable(text="archivio dei documenti non raggiungibile (Redis)")
+
+    async def documents_api(_request):
+        if documents is None:
+            return _json({"configurato": False, "documenti": []})
+        return _json({"configurato": True, "documenti": await _archive_call(documents.list())})
+
+    async def document_api(request):
+        doc = await _archive_call(_archive().get(request.match_info["uuid"]))
+        if doc is None:
+            raise web.HTTPNotFound()
+        return _json(doc)
+
+    async def document_original(request):
+        found = await _archive_call(_archive().original(request.match_info["uuid"]))
+        if found is None:
+            raise web.HTTPNotFound()
+        path, mime, nome = found
+        inline = mime in INLINE_MIME and request.query.get("scarica") is None
+        headers = {
+            "Content-Type": mime if inline else "application/octet-stream",
+            "Content-Disposition": _content_disposition("inline" if inline else "attachment", nome),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        }
+        if inline and not mime.startswith("application/pdf"):
+            # Immagini e testo: niente script né risorse esterne (il PDF usa il visore del browser)
+            headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+        return web.FileResponse(path, headers=headers)
+
+    async def document_markdown(request):
+        doc = await _archive_call(_archive().get(request.match_info["uuid"]))
+        if doc is None or doc["markdown"] is None:
+            raise web.HTTPNotFound()
+        nome = os.path.splitext(doc["nome"] or doc["uuid"])[0] + ".md"
+        return web.Response(text=doc["markdown"], content_type="text/markdown", charset="utf-8", headers={
+            "Content-Disposition": _content_disposition("attachment", nome),
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
     app = web.Application()
     app.router.add_get("/", page(HOME_HTML))
     app.router.add_get("/whatsapp", page(WHATSAPP_HTML))
@@ -307,11 +485,19 @@ def build_app(get_status, sessions_dir: str | None = None, pool=None) -> web.App
     app.router.add_get("/api/conversations/{chat}/{file}", conversation_api)
     app.router.add_delete("/api/chats/{chat}/identity", delete_identity)
     app.router.add_delete("/api/chats/{chat}/messages", delete_messages)
+    app.router.add_get("/documenti", page(DOCUMENTS_HTML))
+    app.router.add_get("/api/documents", documents_api)
+    app.router.add_get("/api/documents/{uuid}", document_api)
+    app.router.add_get("/api/documents/{uuid}/originale", document_original)
+    app.router.add_get("/api/documents/{uuid}/markdown", document_markdown)
     return app
 
 
 async def start(get_status, port: int, sessions_dir: str | None = None, pool=None) -> web.AppRunner:
-    runner = web.AppRunner(build_app(get_status, sessions_dir, pool), access_log=None)
+    documents = DocumentArchive.from_env()
+    if documents is None:
+        log.info("Archivio dei documenti non configurato (REDIS_URL / CONDOMINIO_DOCUMENTS_DIR): pagina Documenti vuota")
+    runner = web.AppRunner(build_app(get_status, sessions_dir, pool, documents), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("Interfaccia web in ascolto sulla porta %s", port)

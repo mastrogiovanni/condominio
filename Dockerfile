@@ -36,7 +36,7 @@ COPY core.py pi_harness.py store.py dashboard.py draft_email.py ./
 COPY web web
 COPY harness harness
 # Punti di montaggio: i volumi nominati ereditano il proprietario da qui
-RUN mkdir -p documenti /data/pi-agent && chown -R node:node /data
+RUN mkdir -p documenti /data/pi-agent /data/documenti-scaricati && chown -R node:node /data
 ENV PI_CODING_AGENT_DIR=/data/pi-agent \
     DASHBOARD_PORT=8080 \
     CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp \

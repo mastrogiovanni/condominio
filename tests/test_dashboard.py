@@ -204,5 +204,145 @@ class ExclusiveTest(unittest.IsolatedAsyncioTestCase):
         session.lock.release()
 
 
+class FakeRedis:
+    """Il minimo di redis.asyncio letto da DocumentArchive (stesse chiavi di documents.py)."""
+
+    def __init__(self, hashes=None, lists=None, kv=None, broken=False):
+        self.hashes, self.lists, self.kv, self.broken = hashes or {}, lists or {}, kv or {}, broken
+
+    def _check(self):
+        if self.broken:
+            raise ConnectionError("Redis giù")
+
+    async def scan_iter(self, match=None, count=None):
+        self._check()
+        for k in list(self.hashes) + list(self.lists) + list(self.kv) + ["documento:sorgente:abc"]:
+            yield k.encode()
+
+    async def hgetall(self, k):
+        self._check()
+        return {a.encode(): b.encode() for a, b in self.hashes.get(k, {}).items()}
+
+    async def get(self, k):
+        self._check()
+        v = self.kv.get(k)
+        return v.encode() if v is not None else None
+
+    async def llen(self, k):
+        return len(self.lists.get(k, []))
+
+    async def lrange(self, k, start, end):
+        return [x.encode() for x in self.lists.get(k, [])[start:]]
+
+
+U1 = "11111111-2222-4333-8444-555555555555"
+U2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+
+class DocumentsTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        with open(os.path.join(self.dir, f"{U1}.pdf"), "wb") as f:
+            f.write(b"%PDF-1.4 finto")
+        with open(os.path.join(self.dir, f"{U1}.md"), "w") as f:
+            f.write("# Verbale\n\nApprovato.")
+        with open(os.path.join(self.dir, f"{U2}.html"), "w") as f:
+            f.write("<script>alert(1)</script>")
+        with open(os.path.join(self.tmp.name, "..", "segreto.txt"), "w") as f:
+            f.write("non esporre")
+        self.addCleanup(os.remove, os.path.join(self.tmp.name, "..", "segreto.txt"))
+
+        def h(uid, **kw):
+            base = {"uuid": uid, "nome": "Verbale 2020.pdf", "mime": "application/pdf", "richiedente": "Rossi Mario",
+                    "chat_id": "web-abc", "conversione": "modello", "modello": "google/gemini-3.1-flash-lite",
+                    "pagine": "2", "dimensione_byte": "14", "creato": "2026-11-10T10:00:00+00:00",
+                    "file_originale": f"/data/documenti-scaricati/{uid}.pdf",
+                    "file_markdown": f"/data/documenti-scaricati/{uid}.md",
+                    "sorgente": json.dumps({"metodo": "scarica_documento", "parametri": {"id_allegato": "A1", "condominio": "Via Esempio 10"}})}
+            base.update(kw)
+            return base
+
+        self.redis = FakeRedis(
+            hashes={f"documento:{U1}": h(U1, recuperi_archivio="3", ultimo_recupero="2026-11-10T12:00:00+00:00"),
+                    f"documento:{U2}": h(U2, nome="pagina.html", mime="text/html", creato="2026-11-10T11:00:00+00:00",
+                                        file_originale=f"/altrove/{U2}.html", file_markdown="/etc/passwd",
+                                        conversione="nessuna")},
+            lists={f"documento:{U1}:accessi": [json.dumps({"richiedente": "Rossi Mario", "chat_id": "web-abc", "data": "1",
+                                                          "fonte": "cedhouse"}),
+                                               json.dumps({"richiedente": "Bianchi Anna", "chat_id": "web-def", "data": "2",
+                                                          "fonte": "archivio"})]},
+            kv={f"documento:{U1}:markdown": "# Verbale\n\nApprovato (da Redis)."})
+        self.archive = dashboard.DocumentArchive(self.redis, self.dir)
+
+    async def _client(self, documents):
+        from aiohttp.test_utils import TestClient, TestServer
+        client = TestClient(TestServer(dashboard.build_app(lambda: {}, None, None, documents)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def test_list_and_detail(self):
+        client = await self._client(self.archive)
+        data = await (await client.get("/api/documents")).json()
+        self.assertTrue(data["configurato"])
+        self.assertEqual([d["uuid"] for d in data["documenti"]], [U2, U1])  # più recenti prima, niente chiavi "sorgente"
+        d1 = data["documenti"][1]
+        self.assertEqual((d1["richiedente"], d1["chat_id"], d1["accessi"], d1["pagine"]), ("Rossi Mario", "web-abc", 2, 2))
+        self.assertEqual(d1["sorgente"]["metodo"], "scarica_documento")
+        self.assertNotIn("markdown", d1)
+        self.assertEqual((d1["recuperi_archivio"], d1["ultimo_recupero"]), (3, "2026-11-10T12:00:00+00:00"))
+        self.assertEqual(data["documenti"][0]["recuperi_archivio"], 0)  # mai recuperato dall'archivio
+
+        doc = await (await client.get(f"/api/documents/{U1}")).json()
+        self.assertEqual(doc["markdown"], "# Verbale\n\nApprovato (da Redis).")  # Redis prima del file
+        self.assertEqual(doc["recuperi_archivio"], 3)
+        self.assertEqual([a["fonte"] for a in doc["accessi"]], ["archivio", "cedhouse"])
+        self.assertTrue(doc["originale_disponibile"])
+        self.assertEqual([a["chat_id"] for a in doc["accessi"]], ["web-def", "web-abc"])
+        self.assertEqual((await client.get("/documenti")).status, 200)
+
+    async def test_original_and_markdown_files(self):
+        client = await self._client(self.archive)
+        r = await client.get(f"/api/documents/{U1}/originale")
+        self.assertEqual((r.status, await r.read()), (200, b"%PDF-1.4 finto"))
+        self.assertEqual(r.headers["Content-Type"], "application/pdf")
+        self.assertTrue(r.headers["Content-Disposition"].startswith("inline"))
+        self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
+        r = await client.get(f"/api/documents/{U1}/originale?scarica=1")
+        self.assertTrue(r.headers["Content-Disposition"].startswith("attachment"))
+        r = await client.get(f"/api/documents/{U1}/markdown")
+        self.assertEqual(await r.text(), "# Verbale\n\nApprovato (da Redis).")
+        del self.redis.kv[f"documento:{U1}:markdown"]  # documento archiviato prima: si legge il file
+        r = await client.get(f"/api/documents/{U1}/markdown")
+        self.assertEqual(await r.text(), "# Verbale\n\nApprovato.")
+        self.assertIn("Verbale 2020.md", r.headers["Content-Disposition"])
+
+    async def test_unsafe_files_are_never_served_inline_or_outside_the_volume(self):
+        client = await self._client(self.archive)
+        # HTML: mai mostrato nel browser dell'amministrazione (potrebbe eseguire script)
+        r = await client.get(f"/api/documents/{U2}/originale")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.headers["Content-Type"], "application/octet-stream")
+        self.assertTrue(r.headers["Content-Disposition"].startswith("attachment"))
+        # Il percorso in Redis (/etc/passwd) non conta: si legge solo <uuid>.<ext> nella cartella dei documenti
+        doc = await (await client.get(f"/api/documents/{U2}")).json()
+        self.assertIsNone(doc["markdown"])
+        self.assertEqual((await client.get(f"/api/documents/{U2}/markdown")).status, 404)
+        for bad in ("../segreto", "documento:x", "%2e%2e%2fsegreto.txt", U2.upper(), "12345"):
+            self.assertEqual((await client.get(f"/api/documents/{bad}/originale")).status, 404, bad)
+            self.assertEqual((await client.get(f"/api/documents/{bad}")).status, 404, bad)
+
+    async def test_not_configured_or_redis_down(self):
+        client = await self._client(None)
+        self.assertEqual(await (await client.get("/api/documents")).json(), {"configurato": False, "documenti": []})
+        self.assertEqual((await client.get(f"/api/documents/{U1}")).status, 503)
+        client = await self._client(dashboard.DocumentArchive(FakeRedis(broken=True), self.dir))
+        r = await client.get("/api/documents")
+        self.assertEqual(r.status, 503)
+        self.assertIn("Redis", await r.text())
+
+
 if __name__ == "__main__":
     unittest.main()
