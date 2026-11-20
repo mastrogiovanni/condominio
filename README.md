@@ -53,6 +53,9 @@ docker compose up -d --build
 
 Per cambiare un valore: modificare `.env`, poi `docker compose up -d <servizio>`.
 
+**Demo:** `docker compose -f compose.demo.yaml up -d --build` avvia solo la chat web, con documenti e
+guide fittizi e nessun collegamento esterno (serve solo `OPENROUTER_API_KEY`): vedi [`demo/`](demo/README.md).
+
 Vengono avviati `nats`, `db`, `redis`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
 <http://127.0.0.1:8088/whatsapp> e inquadra il QR (**Impostazioni → Dispositivi collegati →
 Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non serve rifarlo.

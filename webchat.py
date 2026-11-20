@@ -15,6 +15,10 @@ API (tutte con il cookie):
   POST /api/messages  {"text": "..."} nuovo messaggio (503 se la coda non è raggiungibile)
   GET  /api/events    Server-Sent Events: nuovi messaggi e indicatore "sta scrivendo"
 
+Messaggio di benvenuto (facoltativo, es. nella demo): se impostato, è il primo messaggio del bot
+in ogni conversazione nuova, aggiunto quando il browser apre la chat per la prima volta. Lo vede
+solo il condomino: non passa dalla coda e Pi non lo riceve.
+
 Context root (WEBCHAT_CONTEXT_ROOT, es. "/condominio"): app e API servite sotto quel prefisso
 (/condominio/, /condominio/api/session...), per stare dietro un proxy che non lo toglie
 (Contour in Kubernetes). Vuoto = radice del sito, come con Traefik in docker compose.
@@ -134,8 +138,10 @@ class Conversation:
 
 class WebChat:
     def __init__(self, data_dir: str, submit: Submit, access_code: str | None = None,
-                 secret: str | None = None, trust_proxy: bool = False, context_root: str = ""):
+                 secret: str | None = None, trust_proxy: bool = False, context_root: str = "",
+                 welcome: str | None = None):
         self.data_dir = data_dir
+        self.welcome = (welcome or "").strip() or None
         self.context_root = normalize_context_root(context_root)
         # Dietro Traefik tutte le richieste arrivano dall'IP del proxy: l'IP vero è in X-Forwarded-For
         self.trust_proxy = trust_proxy
@@ -202,6 +208,11 @@ class WebChat:
             conv = Conversation(chat_id, os.path.join(self.data_dir, f"{chat_id}.jsonl"))
             self.conversations[chat_id] = conv
         return conv
+
+    def _greet(self, conv: Conversation):
+        """Messaggio di benvenuto in una conversazione ancora vuota (una volta sola: resta su disco)."""
+        if self.welcome and not conv.messages:
+            conv.append("bot", self.welcome, welcome=True)
 
     def _release(self, conv: Conversation):
         """Libera la memoria di una conversazione che nessuno sta guardando: resta su disco."""
@@ -304,6 +315,7 @@ class WebChat:
 
     async def messages(self, request: web.Request) -> web.Response:
         conv = self.conversation(self._chat_id(request))
+        self._greet(conv)
         data = {"messages": conv.messages[-HISTORY_LIMIT:], "typing": conv.typing}
         self._release(conv)
         return web.json_response(data, headers={"Cache-Control": "no-store"})
@@ -331,6 +343,7 @@ class WebChat:
 
     async def events(self, request: web.Request) -> web.StreamResponse:
         conv = self.conversation(self._chat_id(request))
+        self._greet(conv)
         if len(conv.streams) >= MAX_STREAMS_PER_CHAT:
             self._release(conv)
             raise web.HTTPTooManyRequests(text="Troppe schede aperte")

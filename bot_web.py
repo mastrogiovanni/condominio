@@ -23,6 +23,19 @@ DATA_DIR = os.path.abspath(os.getenv("WEBCHAT_DATA_DIR", os.path.join(
     os.path.dirname(os.path.abspath(__file__)), ".pi-agent", "webchat")))
 
 
+def load_welcome() -> str | None:
+    """Testo di benvenuto da WEBCHAT_WELCOME_FILE (es. demo/benvenuto.md), se impostato."""
+    path = os.getenv("WEBCHAT_WELCOME_FILE", "").strip()
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError as e:
+        log.warning("Messaggio di benvenuto non letto (%s): %s", path, e)
+        return None
+
+
 class WebChannel(Channel):
     source = "web"
 
@@ -33,7 +46,8 @@ class WebChannel(Channel):
                                     access_code=os.getenv("WEBCHAT_ACCESS_CODE", "").strip(),
                                     secret=os.getenv("WEBCHAT_SECRET"),
                                     trust_proxy=env_flag("WEBCHAT_TRUST_PROXY", default=False),
-                                    context_root=os.getenv("WEBCHAT_CONTEXT_ROOT", ""))
+                                    context_root=os.getenv("WEBCHAT_CONTEXT_ROOT", ""),
+                                    welcome=load_welcome())
 
     async def submit_web(self, chat_id: str, text: str, msg_id: str):
         await self.submit(Inbound(
