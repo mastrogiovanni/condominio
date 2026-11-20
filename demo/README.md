@@ -31,7 +31,7 @@ sulla facciata il 10 dicembre.
 |---|---|
 | `documenti/` | regolamento completo (26 articoli), 8 avvisi (uno rinvia un altro), verbale e convocazione, piano rate, preventivo 2026, consuntivo 2025, prospetto personale di Giulia Conti, contatti |
 | `skills/` | guide per avvisi, regolamento, assemblee, spese, dati personali, guasti, adattate alla demo |
-| `contesto.md` | aggiunto in fondo a `harness/system.md` (che resta quello del prodotto): chi scrive, niente portale, i conti di Giulia si possono dare in chat |
+| `contesto.md` | aggiunto in fondo a `harness/system.md` (che resta quello del prodotto; i suoi "Contatti del condominio" vengono da `documenti/contatti.md` della demo): chi scrive, niente portale, i conti di Giulia si possono dare in chat |
 | `benvenuto.md` | primo messaggio di ogni nuova conversazione (lo vede solo l'utente, Pi non lo riceve) |
 
 Il codice è quello del prodotto: `compose.demo.yaml` monta queste cartelle in sola lettura e le

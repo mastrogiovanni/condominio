@@ -7,13 +7,13 @@ description: Come gestire la segnalazione di un guasto o di un problema nelle pa
 
 In questa demo **non è collegata** la ditta di manutenzione: non puoi aprire interventi né dirne lo
 stato. Aiuti la condomina a capire a chi rivolgersi e a preparare una segnalazione chiara, usando
-i recapiti di `contatti.md` (leggilo con `leggi_documento`).
+i recapiti della sezione "Contatti del condominio" del prompt.
 
 ## 1. È un'emergenza?
 
 Se c'è un **pericolo immediato** (fuga di gas, fumo o incendio, persone bloccate in ascensore,
 allagamento grave, cavi scoperti) di' **subito** di chiamare il **112** o il **pronto intervento**
-(numero in `contatti.md`). Prima la chiamata, poi il resto.
+(numero nei "Contatti del condominio"). Prima la chiamata, poi il resto.
 
 ## 2. A chi rivolgersi
 

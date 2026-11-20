@@ -446,7 +446,7 @@ export default async function (pi: ExtensionAPI) {
           return text("E-mail preparata, ma in anagrafica non risulta un indirizzo e-mail del condomino: la bozza è " +
             "intestata a lui con la nota \"manca email\" e l'amministrazione deve completare il destinatario prima " +
             "di inviarla. Di' al condomino che l'e-mail è pronta ma manca il suo indirizzo: può comunicarlo allo " +
-            "studio (recapiti in contatti.md), che poi gliela invia." + avoid);
+            "studio (recapiti nei \"Contatti del condominio\"), che poi gliela invia." + avoid);
         }
         return text(`E-mail preparata per ${emails.map(maskEmail).join(", ")} (indirizzo registrato in amministrazione). ` +
           "L'amministrazione la controlla e poi la invia. Di' solo che l'e-mail è stata preparata e a quale indirizzo " +

@@ -52,8 +52,8 @@ Segui **sempre** questi passi, in ordine.
 - **Strumenti del portale non disponibili**, portale non raggiungibile o identificazione non
   riuscita: spiega che in questo momento non riesci a consultare convocazioni e verbali e rimanda
   all'amministratore. Non cercare altrove.
-- I recapiti dell'amministratore puoi prenderli da `contatti.md`: è l'unico documento locale che
-  puoi usare, e solo per i contatti.
+- I recapiti dell'amministratore sono nella sezione "Contatti del condominio" del prompt: non
+  cercare nei documenti locali, nemmeno per i contatti.
 
 ## Cosa riportare
 

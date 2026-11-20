@@ -38,7 +38,7 @@ del condominio, non la situazione dei singoli condomini.
 > Condomino: Quando devo pagare la prossima rata?
 > Assistente: La prossima rata ordinaria scade il **30 novembre 2026** (4ª rata di 4).
 > L'importo dipende dai millesimi del suo appartamento: lo trova nel prospetto inviato
-> dall'amministratore, oppure può chiederlo a amministrazione@example.it.
+> dall'amministratore, oppure può chiederlo a <e-mail dell'amministratore>.
 > (Fonte: piano rate 2026)
 
 ### Come pagare
@@ -53,7 +53,7 @@ del condominio, non la situazione dei singoli condomini.
 > Condomino: Quanto devo pagare io per l'ascensore?
 > Assistente: Non conosco i millesimi del suo appartamento, quindi non posso calcolare la sua quota.
 > Per il 2026 la spesa prevista per l'ascensore è di 3.400 € in totale, ripartita secondo la tabella
-> millesimale B (ascensore). Per la sua quota esatta scriva a amministrazione@example.it.
+> millesimale B (ascensore). Per la sua quota esatta scriva a <e-mail dell'amministratore>.
 > (Fonte: bilancio preventivo 2026)
 
 ### Situazione di altri
