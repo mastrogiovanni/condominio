@@ -19,14 +19,15 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.tmp.cleanup()
 
-    async def make_client(self, access_code=None, submit=None):
+    async def make_client(self, access_code=None, submit=None, welcome=None):
         async def echo(chat_id, text, msg_id):
             """Come la coda più il core: accetta il messaggio e la risposta arriva subito dopo."""
             self.calls.append((chat_id, text, msg_id))
             loop = asyncio.get_running_loop()
             loop.call_soon(self.chat.deliver, chat_id, f"Risposta a: {text}", "web:" + msg_id)
 
-        self.chat = webchat.WebChat(self.tmp.name, submit or echo, access_code=access_code)
+        self.chat = webchat.WebChat(self.tmp.name, submit or echo, access_code=access_code,
+                                    welcome=welcome)
         client = TestClient(TestServer(self.chat.build_app()))
         await client.start_server()
         return client
@@ -57,6 +58,19 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         chat_id = self.calls[0][0]
         self.assertRegex(chat_id, r"^web-[0-9a-f]{24}$")
         self.assertNotIn(cookie.value.split(".")[0], chat_id)  # il token non finisce nei log
+
+    async def test_welcome_message_once_per_new_conversation(self):
+        await self.client.close()
+        self.client = await self.make_client(welcome="Ciao! Sono l'assistente.\n")
+        await self.client.get("/api/session")
+        data = await (await self.client.get("/api/messages")).json()
+        self.assertEqual([(m["id"], m["from"], m["text"]) for m in data["messages"]],
+                         [(1, "bot", "Ciao! Sono l'assistente.")])
+        await self.post("Domanda")
+        await self.wait_for(lambda: len(self.chat.conversation(self.calls[0][0]).messages) == 3)
+        data = await (await self.client.get("/api/messages")).json()
+        self.assertEqual([m["from"] for m in data["messages"]], ["bot", "user", "bot"])
+        self.assertEqual(self.calls[0][1], "Domanda")  # il benvenuto non va al core
 
     async def test_same_cookie_same_conversation_after_restart(self):
         await self.client.get("/api/session")

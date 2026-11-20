@@ -133,6 +133,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `WEBCHAT_ENABLED` | `true` | `false` spegne la chat web |
 | `WEBCHAT_PORT` | 8089 | Porta della chat web (con Docker è raggiungibile solo da Traefik) |
 | `WEBCHAT_CONTEXT_ROOT` | (vuoto) | Prefisso della chat web, es. `/condominio` dietro Contour (docs/KUBERNETES.md); vuoto = radice del sito |
+| `WEBCHAT_WELCOME_FILE` | (vuoto) | File con il messaggio di benvenuto mostrato all'apertura di ogni nuova conversazione (demo: `demo/benvenuto.md`); vuoto = nessun benvenuto |
 | `WEBCHAT_TRUST_PROXY` | `false` (`true` in `compose.yaml`) | Legge l'IP del client da `X-Forwarded-For`: solo dietro un proxy |
 | `PUBLIC_HOST` | — (obbligatoria) | Nome pubblicato da Traefik per la chat web |
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
@@ -145,3 +146,5 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `WAIT_MESSAGE` / `WAIT_MESSAGE_DELAY` | — / 300 | Messaggio di attesa, inviato solo se la risposta non è arrivata entro WAIT_MESSAGE_DELAY secondi |
 | `LOG_LEVEL` / `LOG_FILE` | INFO / — | Log |
 | `CONDOMINIO_DOCS_DIR` | `documenti/` | Cartella dei documenti |
+| `CONDOMINIO_SKILLS_DIR` | `harness/skills/` | Cartella delle guide (skill) caricate da Pi; il tool `read` è confinato qui |
+| `CONDOMINIO_SYSTEM_APPEND` | (vuoto) | File aggiunto in fondo a `harness/system.md` (demo: `demo/contesto.md`) |

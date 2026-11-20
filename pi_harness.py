@@ -20,6 +20,10 @@ log = logging.getLogger("condominio.pi")
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 HARNESS_DIR = os.path.join(PROJECT_DIR, "harness")
 DOCS_DIR = os.path.abspath(os.getenv("CONDOMINIO_DOCS_DIR", os.path.join(PROJECT_DIR, "documenti")))
+# Guide (skill) caricate da Pi: la demo (compose.demo.yaml) ne usa una cartella sua
+SKILLS_DIR = os.path.abspath(os.getenv("CONDOMINIO_SKILLS_DIR", os.path.join(HARNESS_DIR, "skills")))
+# Testo aggiunto in fondo a harness/system.md (facoltativo): la demo vi descrive il suo contesto
+SYSTEM_APPEND = os.getenv("CONDOMINIO_SYSTEM_APPEND", "").strip()
 
 
 
@@ -175,7 +179,7 @@ def _pi_env(session_dir: str | None = None, chat_id: int | str | None = None) ->
         "PI_CODING_AGENT_DIR": PI_AGENT_DIR,
         "PI_OFFLINE": "1",  # niente controlli aggiornamenti/rete all'avvio
         "CONDOMINIO_DOCS_DIR": DOCS_DIR,
-        "CONDOMINIO_SKILLS_DIR": os.path.join(HARNESS_DIR, "skills"),
+        "CONDOMINIO_SKILLS_DIR": SKILLS_DIR,
     })
     if CEDHOUSE_ENABLED:
         env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
@@ -223,11 +227,12 @@ class PiSession:
             "--no-extensions", "-e", os.path.join(HARNESS_DIR, "guard.ts"),
             *(["-e", os.path.join(HARNESS_DIR, "cedhouse.ts")] if CEDHOUSE_ENABLED else []),
             *(["-e", os.path.join(HARNESS_DIR, "gestendo.ts")] if GESTENDO_ENABLED else []),
-            "--no-skills", "--skill", os.path.join(HARNESS_DIR, "skills"),
+            "--no-skills", "--skill", SKILLS_DIR,
             "--no-prompt-templates", "--no-themes", "--no-context-files",
             # Niente bash/edit/write/...: solo gli strumenti di sola lettura del condominio
             "--tools", PI_TOOLS,
             "--system-prompt", os.path.join(HARNESS_DIR, "system.md"),
+            *(["--append-system-prompt", SYSTEM_APPEND] if SYSTEM_APPEND else []),
             # Sessione persistente separata per ogni chat; dopo una chiusura si parte da una nuova
             "--session-dir", self.session_dir,
             *([] if self.load_state().get("nuova") else ["--continue"]),

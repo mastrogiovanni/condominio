@@ -1,0 +1,120 @@
+# Demo del prodotto: solo la chat web, con documenti e guide (skill) fittizi in demo/.
+#
+#   docker compose -f compose.demo.yaml up -d --build
+#   chat:  http://127.0.0.1:8090/   codice d'accesso: DEMO1 (DEMO_ACCESS_CODE)
+#   admin: http://127.0.0.1:8098/   conversazioni e dettaglio delle risposte
+#
+# Nessun collegamento a CedHouse, Gestendo o e-mail; niente Telegram, WhatsApp, Redis e Traefik.
+# Il system prompt è quello del prodotto (harness/system.md): cambiano solo documenti
+# (demo/documenti) e guide (demo/skills), montati in sola lettura, più un breve contesto aggiunto
+# in fondo al system prompt (demo/contesto.md: chi scrive, niente portale) e il messaggio di
+# benvenuto (demo/benvenuto.md) che la chat mostra all'apertura di ogni nuova conversazione.
+#
+# Serve solo la chiave del modello: OPENROUTER_API_KEY (ed eventualmente PI_PROVIDER/PI_MODEL),
+# presa dall'ambiente o dal file .env di questa cartella. Le altre variabili di .env (credenziali
+# del portale, token dei bot...) NON arrivano ai container: qui non c'è env_file.
+#
+# Progetto separato ("condominio-demo"): container e volumi non si mescolano con quelli di compose.yaml.
+# Per ripartire da zero (conversazioni cancellate): docker compose -f compose.demo.yaml down -v
+
+name: condominio-demo
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: condominio
+      POSTGRES_DB: condominio
+      POSTGRES_PASSWORD: condominio-demo
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U condominio -d condominio"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  nats:
+    image: nats:2.11-alpine
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz?js-enabled-only=true || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  core:
+    build:
+      context: .
+      target: core
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    environment:
+      DATABASE_URL: postgresql://condominio:condominio-demo@db:5432/condominio
+      NATS_URL: nats://nats:4222
+      DASHBOARD_PORT: "8080"
+      # Modello
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Imposta OPENROUTER_API_KEY (ambiente o .env)}
+      PI_PROVIDER: ${PI_PROVIDER:-openrouter}
+      PI_MODEL: ${PI_MODEL:-openrouter/google/gemini-3.1-flash-lite}
+      # Documenti e guide della demo
+      CONDOMINIO_DOCS_DIR: /app/demo/documenti
+      CONDOMINIO_SKILLS_DIR: /app/demo/skills
+      # Contesto della demo aggiunto in fondo a harness/system.md, che resta quello del prodotto
+      CONDOMINIO_SYSTEM_APPEND: /app/demo/contesto.md
+      # Nessun servizio esterno
+      CEDHOUSE_ENABLED: "false"
+      GESTENDO_ENABLED: "false"
+      EMAIL_DRAFTS_ENABLED: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      db:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DEMO_ADMIN_PORT:-8098}:8080"
+    volumes:
+      - ./demo/documenti:/app/demo/documenti:ro
+      - ./demo/skills:/app/demo/skills:ro
+      - ./demo/contesto.md:/app/demo/contesto.md:ro
+      - pi-agent:/data/pi-agent
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    environment:
+      NATS_URL: nats://nats:4222
+      WEBCHAT_ACCESS_CODE: ${DEMO_ACCESS_CODE:-DEMO1}
+      WEBCHAT_WELCOME_FILE: /app/demo/benvenuto.md
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      nats:
+        condition: service_healthy
+    ports:
+      # DEMO_BIND=0.0.0.0 per aprire la chat ad altri dispositivi della rete (es. il telefono)
+      - "${DEMO_BIND:-127.0.0.1}:${DEMO_PORT:-8090}:8081"
+    volumes:
+      - ./demo/benvenuto.md:/app/demo/benvenuto.md:ro
+      - webchat-data:/data/webchat
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  db-data:
+  nats-data:
+  pi-agent:
+  webchat-data:
