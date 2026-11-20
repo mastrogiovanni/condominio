@@ -1,7 +1,7 @@
 // Service worker: rende l'app installabile e la apre anche senza rete.
 // Le chiamate /api/ non passano mai dalla cache: la conversazione è sempre quella del server.
 // Percorsi relativi alla cartella del service worker: l'app può stare sotto un prefisso (es. /condominio/).
-const CACHE = 'condominio-v5';
+const CACHE = 'condominio-v6';
 const BASE = new URL('./', self.location).pathname;
 const SHELL = ['', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'].map((p) => BASE + p);
 

@@ -12,6 +12,7 @@ let lastId = 0;
 let events = null;
 let connected = false;
 let typing = false;
+let needsCode = true; // da api/session: false = chat senza codice d'accesso
 
 // ---------- Formattazione ----------
 
@@ -125,7 +126,8 @@ async function api(path, options = {}) {
     headers: options.body ? { 'Content-Type': 'application/json' } : {},
   });
   if (res.status === 401) {
-    showLogin();
+    // Cookie non più valido: con il codice si torna al login, senza se ne chiede uno nuovo
+    if (needsCode) showLogin(); else location.reload();
     throw new Error('non autorizzato');
   }
   return res;
@@ -200,6 +202,7 @@ async function boot() {
   try {
     const res = await fetch('api/session', { credentials: 'same-origin' });
     const s = await res.json();
+    needsCode = s.needs_code;
     if (s.authorized) await startChat();
     else showLogin();
   } catch {

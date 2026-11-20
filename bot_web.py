@@ -82,9 +82,12 @@ def main():
     if not env_flag("WEBCHAT_ENABLED"):
         return idle("WEBCHAT_ENABLED=false: chat web spenta")
     code = os.getenv("WEBCHAT_ACCESS_CODE", "").strip()
-    if not webchat.ACCESS_CODE_RE.match(code):
-        # Senza codice valido la chat resterebbe aperta a chiunque: non si avvia
-        return idle("WEBCHAT_ACCESS_CODE mancante o non valido (servono 5 caratteri tra A-Z e 0-9): "
+    if not code:
+        # Scelta esplicita: niente pagina del codice, chiunque raggiunga l'indirizzo può scrivere
+        log.warning("WEBCHAT_ACCESS_CODE vuoto: chat web SENZA codice d'accesso, aperta a chiunque la raggiunga")
+    elif not webchat.ACCESS_CODE_RE.match(code):
+        # Un codice sbagliato non deve diventare "nessun codice": la chat non si avvia
+        return idle("WEBCHAT_ACCESS_CODE non valido (servono 5 caratteri tra A-Z e 0-9; vuoto = senza codice): "
                     "chat web spenta")
     asyncio.run(run_channel(WebChannel(Bus("web"))))
 

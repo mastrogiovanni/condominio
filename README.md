@@ -67,7 +67,7 @@ Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non 
 
 | Indirizzo | Contenuto | Accesso |
 |---|---|---|
-| `https://PUBLIC_HOST/` | Chat web dei condomini (unica pagina pubblica) | codice `WEBCHAT_ACCESS_CODE` |
+| `https://PUBLIC_HOST/` | Chat web dei condomini (unica pagina pubblica) | codice `WEBCHAT_ACCESS_CODE` (se impostato) |
 | `http://127.0.0.1:8088/` | Interfaccia di amministrazione | solo da questo computer |
 
 Da un altro computer si usa un tunnel SSH, poi si apre <http://127.0.0.1:8088/> in locale:
@@ -117,9 +117,12 @@ mostra il pulsante **Installa**; su iPhone e iPad lo stesso pulsante spiega come
 Il browser viene riconosciuto da un cookie: chi torna ritrova la sua conversazione, e ogni browser ha la
 sua sessione separata.
 
-Prima della chat compare una pagina di login che chiede il codice `WEBCHAT_ACCESS_CODE` (5 caratteri tra
-A-Z e 0-9, uguale per tutti i condomini, impostato in `.env`). Il codice è obbligatorio: senza un valore
-valido la chat web non si avvia. `WEBCHAT_ENABLED=false` spegne la chat.
+Con `WEBCHAT_ACCESS_CODE` impostato in `.env` (5 caratteri tra A-Z e 0-9, uguale per tutti i condomini),
+prima della chat compare una pagina di login che lo chiede. Con il valore **vuoto** la pagina del codice
+non esiste: la chat si apre subito e chiunque raggiunga l'indirizzo può scrivere al bot (con i costi del
+modello che ne derivano; restano i limiti di frequenza del core). Un valore non valido spegne la chat,
+per non aprirla per sbaglio. Attivare, cambiare o togliere il codice disconnette i browser già entrati.
+`WEBCHAT_ENABLED=false` spegne la chat.
 
 Le conversazioni sono nel volume `pi-agent`, in `webchat/`.
 

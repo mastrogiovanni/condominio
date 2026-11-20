@@ -1,7 +1,7 @@
 # Demo del prodotto: solo la chat web, con documenti e guide (skill) fittizi in demo/.
 #
 #   docker compose -f compose.demo.yaml up -d --build
-#   chat:  http://127.0.0.1:8090/   codice d'accesso: DEMO1 (DEMO_ACCESS_CODE)
+#   chat:  http://127.0.0.1:8090/   codice d'accesso: DEMO1 (DEMO_ACCESS_CODE; DEMO_ACCESS_CODE= vuoto: senza codice)
 #   admin: http://127.0.0.1:8098/   conversazioni e dettaglio delle risposte
 #
 # Nessun collegamento a CedHouse, Gestendo o e-mail; niente Telegram, WhatsApp, Redis e Traefik.
@@ -96,7 +96,8 @@ services:
     restart: unless-stopped
     environment:
       NATS_URL: nats://nats:4222
-      WEBCHAT_ACCESS_CODE: ${DEMO_ACCESS_CODE:-DEMO1}
+      # Solo se DEMO_ACCESS_CODE non esiste vale DEMO1; vuota = nessuna pagina del codice
+      WEBCHAT_ACCESS_CODE: ${DEMO_ACCESS_CODE-DEMO1}
       WEBCHAT_WELCOME_FILE: /app/demo/benvenuto.md
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:

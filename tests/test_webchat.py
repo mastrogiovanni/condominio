@@ -139,6 +139,14 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         other = webchat.WebChat(self.tmp.name, None, access_code="XY34Z")
         self.assertIsNone(other.chat_id_of(cookie))
 
+    async def test_without_access_code_no_login(self):
+        # Senza codice: cookie subito, chat utilizzabile, nessuna pagina del codice
+        res = await self.client.get("/api/session")
+        self.assertEqual(await res.json(), {"authorized": True, "needs_code": False})
+        self.assertIn(webchat.COOKIE_NAME, res.cookies)
+        self.assertEqual((await self.post("Ciao")).status, 201)
+        self.assertEqual((await self.client.post("/api/login", json={"code": "AB12C"})).status, 404)
+
     def test_access_code_format(self):
         for ok in ("AB12C", "00000", "ZZZZZ"):
             self.assertRegex(ok, webchat.ACCESS_CODE_RE)
@@ -284,6 +292,33 @@ class ContextRootTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.cookies[webchat.COOKIE_NAME]["path"], "/condominio/")
         res = await self.client.post("/condominio/api/messages", json={"text": "Ciao"})
         self.assertEqual(res.status, 201)
+
+
+class BotWebStartupTest(unittest.TestCase):
+    """bot_web.main: codice vuoto = chat aperta; codice non valido = chat spenta."""
+
+    def run_main(self, code):
+        import bot_web
+        from unittest import mock
+        env = {"WEBCHAT_ENABLED": "true", "WEBCHAT_ACCESS_CODE": code}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(bot_web, "idle") as idle, \
+                mock.patch.object(bot_web.asyncio, "run") as run, \
+                mock.patch.object(bot_web, "run_channel"), mock.patch.object(bot_web, "Bus"), \
+                mock.patch.object(bot_web, "WebChannel"):
+            bot_web.main()
+        return idle.called, run.called
+
+    def test_empty_code_starts_open_chat(self):
+        self.assertEqual(self.run_main(""), (False, True))
+        self.assertEqual(self.run_main("   "), (False, True))
+
+    def test_valid_code_starts(self):
+        self.assertEqual(self.run_main("AB12C"), (False, True))
+
+    def test_invalid_code_does_not_start(self):
+        for bad in ("AB12", "ab-12", "TROPPOLUNGO"):
+            self.assertEqual(self.run_main(bad), (True, False), bad)
 
 
 if __name__ == "__main__":
