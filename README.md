@@ -158,7 +158,7 @@ segnalare un guasto dalla chat: il bot crea un **intervento reale** sul gestiona
 
 - Si segnalano **solo**: piccola muratura, idraulica, elettricità, cancelli, citofoni, infiltrazioni,
   piccola manutenzione. Per ogni altro problema il bot indica di contattare l'amministratore al
-  cellulare o per e-mail, con i recapiti di `documenti/contatti.md`.
+  cellulare o per e-mail, con i recapiti di `documenti/contatti.md` (inseriti nel prompt di sistema).
 - Il condomino indica condominio, punto del guasto, nome e cognome, abitazione (scala e interno) e
   telefono. La descrizione del danno la scrive il bot; nome, abitazione e telefono finiscono nel testo
   dell'intervento e come referente.

@@ -46,4 +46,4 @@ Gli avvisi sono nella categoria `avvisi`. Il nome di ogni file inizia con la **d
 ### Nessun avviso pertinente
 > Condomino: Quando potano gli alberi del cortile?
 > Assistente: Al momento non ci sono avvisi sulla potatura degli alberi.
-> Se ha bisogno di informazioni può scrivere all'amministratore (amministrazione@example.it).
+> Se ha bisogno di informazioni può scrivere all'amministratore (<e-mail dell'amministratore>).
