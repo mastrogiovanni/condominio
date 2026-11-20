@@ -46,14 +46,23 @@ persistente: se si perdono, non è un problema.
 
 ## Avvio
 
+La configurazione e i segreti (token, chiavi, password) stanno in **OpenBao**, nel container
+`openbao`: guida completa in [docs/OPENBAO.md](docs/OPENBAO.md). Lo stack si gestisce con
+`scripts/bao`, che legge da OpenBao le variabili di `compose.yaml` e poi chiama `docker compose`:
+
 ```bash
-cp .env.example .env     # se non esiste già; poi compila le chiavi
-docker compose up -d --build
+cp .env.example .env              # se non esiste già: contiene solo l'indirizzo di OpenBao
+scripts/bao up openbao            # primo avvio: prepara OpenBao (chiavi in openbao/init/, fuori da git)
+scripts/bao import-env /percorso/variabili.env   # valori da openbao/variabili.example.env compilato
+scripts/bao up --build            # al posto di docker compose up -d --build
+scripts/bao compose logs -f core  # al posto di docker compose ...
 ```
 
-Per cambiare un valore: modificare `.env`, poi `docker compose up -d <servizio>`.
+Per cambiare un valore: `scripts/bao set <percorso> CHIAVE=valore` (o l'interfaccia web su
+<http://127.0.0.1:8200/ui/>), poi `scripts/bao compose restart <servizio>`. Nelle sezioni qui sotto,
+"in OpenBao" indica il percorso tra parentesi (es. `telegram`).
 
-Vengono avviati `nats`, `db`, `redis`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
+Vengono avviati `openbao`, `nats`, `db`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
 <http://127.0.0.1:8088/whatsapp> e inquadra il QR (**Impostazioni → Dispositivi collegati →
 Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non serve rifarlo.
 
@@ -73,31 +82,31 @@ Da un altro computer si usa un tunnel SSH, poi si apre <http://127.0.0.1:8088/> 
 ssh -N -L 8088:127.0.0.1:8088 utente@server-del-condominio
 ```
 
-Prima del primo avvio, in `.env`:
+Prima del primo avvio, in OpenBao (percorso `compose`):
 
 ```bash
-PUBLIC_HOST=condominio.example.org
-ACME_EMAIL=tu@example.com
+scripts/bao set compose PUBLIC_HOST=condominio.example.org ACME_EMAIL=tu@example.com
 ```
 
 Il router di casa deve inoltrare le porte **80 e 443** a questo computer (la 80 serve a Let's Encrypt e
-rimanda a HTTPS). Il nome di dominio della chat è `PUBLIC_HOST` (`.env`, obbligatorio)
+rimanda a HTTPS). Il nome di dominio della chat è `PUBLIC_HOST` (OpenBao, percorso `compose`, obbligatorio)
 e deve puntare a questo computer. Traefik occupa le porte 80 e 443:
 non può girare insieme a un altro stack con il suo Traefik sullo stesso computer (es. `nuoto`).
 
 ## Chi riceve risposta
 
-Su WhatsApp il bot risponde **solo** ai numeri in `.env`, con prefisso internazionale e senza `+`:
+Su WhatsApp il bot risponde **solo** ai numeri in `WHATSAPP_ALLOWED_SENDERS` (OpenBao, percorso
+`whatsapp`), con prefisso internazionale e senza `+`:
 
-```
-WHATSAPP_ALLOWED_SENDERS=393331234567,393407654321
+```bash
+scripts/bao set whatsapp WHATSAPP_ALLOWED_SENDERS=393331234567,393407654321
 ```
 
-Poi applica la modifica con `docker compose up -d`. Chi non è in elenco non riceve nulla: nella pagina
+Poi applica la modifica con `scripts/bao compose restart whatsapp`. Chi non è in elenco non riceve nulla: nella pagina
 compaiono solo numero e nome, senza il testo, così si può copiare il numero da autorizzare. Vengono
 gestiti solo i messaggi di testo in chat private: gruppi, foto e vocali sono ignorati.
 
-Su Telegram valgono `ALLOWED_USER_IDS` e `ALLOWED_CHAT_IDS` (vuote = chiunque). Senza `BOT_API_KEY`
+Su Telegram valgono `ALLOWED_USER_IDS` e `ALLOWED_CHAT_IDS` (percorso `telegram`; vuote = chiunque). Senza `BOT_API_KEY`
 il bot Telegram resta spento. Non avviare anche `./run.sh telegram` con lo stesso token: Telegram
 consente un solo processo in ascolto.
 
@@ -115,14 +124,14 @@ Il browser viene riconosciuto da un cookie: chi torna ritrova la sua conversazio
 sua sessione separata.
 
 Prima della chat compare una pagina di login che chiede il codice `WEBCHAT_ACCESS_CODE` (5 caratteri tra
-A-Z e 0-9, uguale per tutti i condomini, impostato in `.env`). Il codice è obbligatorio: senza un valore
+A-Z e 0-9, uguale per tutti i condomini, in OpenBao al percorso `webchat`). Il codice è obbligatorio: senza un valore
 valido la chat web non si avvia. `WEBCHAT_ENABLED=false` spegne la chat.
 
 Le conversazioni sono nel volume `pi-agent`, in `webchat/`.
 
 ## Dati personali dal portale CedHouse
 
-Con `CEDHOUSE_USERNAME` e `CEDHOUSE_PASSWORD` in `.env`, il bot consulta anche il portale
+Con `CEDHOUSE_USERNAME` e `CEDHOUSE_PASSWORD` in OpenBao (percorso `cedhouse`), il bot consulta anche il portale
 dell'amministrazione (rate, versamenti, detrazioni, spese, circolari) tramite il server MCP in
 [`mcp/`](mcp/README.md). Pi non supporta MCP: lo collega l'estensione `harness/cedhouse.ts`, che avvia
 il server come sottoprocesso.
@@ -151,7 +160,7 @@ il portale.
 
 ## Segnalazione guasti alla ditta di manutenzione (Gestendo)
 
-Con `GESTENDO_ENABLED=true` e `GESTENDO_USERNAME` / `GESTENDO_PASSWORD` in `.env`, il condomino può
+Con `GESTENDO_ENABLED=true` e `GESTENDO_USERNAME` / `GESTENDO_PASSWORD` in OpenBao (percorso `gestendo`), il condomino può
 segnalare un guasto dalla chat: il bot crea un **intervento reale** sul gestionale della ditta
 (Gestendo) tramite il server MCP in [`mcp/`](mcp/README.md), collegato a Pi dall'estensione
 `harness/gestendo.ts`. Spento di default.
@@ -191,7 +200,7 @@ draft_email.py ──► condominio.email.draft ──► email ──► IMAP (
 2. Avvio: il servizio fa parte del profilo `email`, così chi non ha `email.toml` non ne è toccato:
 
    ```bash
-   docker compose --profile email up -d --build email   # oppure COMPOSE_PROFILES=email in .env
+   scripts/bao compose --profile email up -d --build email   # oppure: scripts/bao set compose COMPOSE_PROFILES=email
    ```
 
 3. Creare una bozza (NATS non ha porte pubblicate: il comando si lancia nel container):
@@ -257,6 +266,7 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `mcp/` | Server MCP del portale CedHouse e del gestionale interventi Gestendo (con il comando `gestendo`) |
 
 Architettura ed endpoint: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Messaggi NATS: [docs/NATS.md](docs/NATS.md).
-Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Deploy sul cluster Kind di
+Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Segreti e
+configurazione in OpenBao: [docs/OPENBAO.md](docs/OPENBAO.md). Deploy sul cluster Kind di
 `../control-plane/k8s` (chat web su `/condominio/`): `make up`, vedi [docs/KUBERNETES.md](docs/KUBERNETES.md).
 Test: `./tests/run.sh`.

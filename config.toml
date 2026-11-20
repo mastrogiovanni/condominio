@@ -4,9 +4,8 @@
 # - Le chiavi assenti o vuote ("") prendono i default di scripts/kind_config.py, molti dei quali
 #   vengono dalla configurazione del control plane (`make config` mostra il risultato).
 # - Le variabili da riga di comando vincono per una volta: `make up SHARED_REDIS=0 WITH_EMAIL=1`.
-# - Niente segreti qui: password e token stanno nei Secret di Kubernetes indicati sotto; la
-#   configurazione dell'app (chiavi LLM, token dei bot...) sta in .env, come per docker compose.
-# - Docker compose non legge questo file.
+# - Niente segreti qui: password e token stanno nei Secret di Kubernetes indicati sotto.
+# - Docker compose non legge questo file (vedi compose.yaml e docs/OPENBAO.md).
 
 [cluster]
 control_plane = "../control-plane/k8s"  # cartella del control plane (config.toml, script)
@@ -43,6 +42,11 @@ config = "email.toml"                   # diventa il Secret condominio-email-con
 # ---------------------------------------------------------------------------
 [services]
 namespace = "k8s-services"              # namespace dei servizi condivisi
+
+[services.openbao]
+mode = "auto"
+url = "http://openbao.k8s-services.svc.cluster.local:8200"
+admin_pod = ""                          # per make bao; vuoto: openbao-0 (standalone) o deployment/openbao (dev)
 
 [services.postgres]
 mode = "auto"

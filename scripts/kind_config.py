@@ -41,6 +41,7 @@ DEFAULTS: dict = {
     "email": {"enabled": False, "config": "email.toml"},
     "services": {
         "namespace": "k8s-services",
+        "openbao": {"mode": "auto", "url": "", "admin_pod": ""},
         "postgres": {
             "mode": "auto", "host": "", "port": 5432, "database": "condominio", "user": "condominio",
             "admin_pod": "postgres-0", "admin_user": "", "admin_database": "",
@@ -50,7 +51,7 @@ DEFAULTS: dict = {
     },
 }
 
-SERVICES = ("postgres", "redis", "nats")
+SERVICES = ("openbao", "postgres", "redis", "nats")
 MODES = ("auto", "shared", "local")
 SECRET_REF = re.compile(r"^[a-z0-9-]+/[a-z0-9.-]+/[A-Za-z0-9._-]+$")
 
@@ -124,6 +125,11 @@ def load(path: Path) -> dict:
             offered = offered and bool(cp_services["nats"].get("jetstream"))
         svc["shared"] = svc["mode"] == "shared" or (svc["mode"] == "auto" and offered)
 
+    cp_bao = cp_services.get("openbao", {})
+    s["openbao"]["url"] = s["openbao"]["url"] or f"http://openbao.{ns}.svc.cluster.local:8200"
+    s["openbao"]["control_plane_mode"] = cp_bao.get("mode", "standalone")
+    s["openbao"]["admin_pod"] = s["openbao"]["admin_pod"] or (
+        "deployment/openbao" if cp_bao.get("mode") == "dev" else "openbao-0")
     pg, cp_pg = s["postgres"], cp_services.get("postgres", {})
     pg["host"] = pg["host"] or f"postgres.{ns}.svc.cluster.local"
     pg["admin_user"] = pg["admin_user"] or cp_pg.get("user", "postgres")
@@ -137,7 +143,7 @@ def load(path: Path) -> dict:
         name, key = ref.split(".")
         if not SECRET_REF.match(s[name][key]):
             fail(f"services.{ref} deve essere \"namespace/secret/chiave\"")
-    for ref in ("redis.url", "nats.url"):
+    for ref in ("redis.url", "nats.url", "openbao.url"):
         name, key = ref.split(".")
         if "@" in s[name][key]:
             fail(f"services.{ref}: niente credenziali nell'indirizzo, vanno nel Secret indicato")
@@ -156,7 +162,7 @@ def make_escape(value: str) -> str:
 
 def cmd_mk(cfg: dict) -> str:
     c, s, i = cfg["cluster"], cfg["services"], cfg["ingress"]
-    pg, redis, nats = (s[n] for n in SERVICES)
+    bao, pg, redis, nats = (s[n] for n in SERVICES)
     rows = {
         "K8S_DIR": c["control_plane"],
         "KUBE_CONTEXT": c["context"],
@@ -175,9 +181,13 @@ def cmd_mk(cfg: dict) -> str:
         "WITH_EMAIL": cfg["email"]["enabled"],
         "EMAIL_CONFIG": cfg["email"]["config"],
         "SERVICES_NS": s["namespace"],
+        "SHARED_OPENBAO": bao["shared"],
         "SHARED_POSTGRES": pg["shared"],
         "SHARED_REDIS": redis["shared"],
         "SHARED_NATS": nats["shared"],
+        "BAO_URL": bao["url"],
+        "BAO_ADMIN_POD": bao["admin_pod"],
+        "OPENBAO_MODE": bao["control_plane_mode"],
         "PG_HOST": pg["host"],
         "PG_PORT": pg["port"],
         "PG_DATABASE": pg["database"],

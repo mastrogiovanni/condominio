@@ -1,0 +1,104 @@
+# OpenBao (segreti e configurazione) con il suo "openbao-init" come sidecar, come in compose.yaml.
+# Dati cifrati:            /data-plane/condominio/openbao/data
+# Chiave di sblocco, token root e credenziali AppRole dei servizi (scritte da bootstrap.sh):
+#                          /data-plane/condominio/openbao/bootstrap/{init,approle}
+# Gli altri pod montano in sola lettura solo la propria cartella approle/<servizio>.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: condominio-openbao
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: condominio-openbao
+  template:
+    metadata:
+      labels:
+        app: condominio-openbao
+    spec:
+      containers:
+        - name: openbao
+          image: openbao/openbao:2.7.2
+          # args (non command): resta l'entrypoint dell'immagine, come in compose
+          args: ["bao", "server", "-config=/etc/openbao/config.hcl"]
+          ports:
+            - containerPort: 8200
+          volumeMounts:
+            - name: config
+              mountPath: /etc/openbao/config.hcl
+              subPath: config.hcl
+              readOnly: true
+            - name: data
+              mountPath: /openbao/file
+          securityContext:
+            allowPrivilegeEscalation: false
+        - name: openbao-init
+          image: openbao/openbao:2.7.2
+          command: ["/bin/sh", "/bootstrap.sh"]
+          env:
+            - name: BAO_ADDR
+              value: http://127.0.0.1:8200
+            - name: BAO_FILES_OWNER
+              value: "1000:1000" # utente "node" dei container del condominio
+          volumeMounts:
+            - name: config
+              mountPath: /bootstrap.sh
+              subPath: bootstrap.sh
+              readOnly: true
+            - name: bootstrap
+              mountPath: /bootstrap
+          # "ready" = OpenBao sbloccato, policy e AppRole pronti (come l'healthcheck di compose)
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "test -f /tmp/ready && bao status >/dev/null"]
+            periodSeconds: 5
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+      volumes:
+        - name: config
+          configMap:
+            name: condominio-openbao
+        - name: data
+          hostPath:
+            path: /data-plane/condominio/openbao/data
+            type: DirectoryOrCreate
+        - name: bootstrap
+          hostPath:
+            path: /data-plane/condominio/openbao/bootstrap
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: condominio-openbao
+spec:
+  selector:
+    app: condominio-openbao
+  ports:
+    - port: 8200
+      targetPort: 8200
+---
+# OpenBao solo dai pod del condominio
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: condominio-openbao
+spec:
+  podSelector:
+    matchLabels:
+      app: condominio-openbao
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: condominio
+      ports:
+        - port: 8200

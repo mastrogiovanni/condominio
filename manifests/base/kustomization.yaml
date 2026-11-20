@@ -1,6 +1,6 @@
-# Servizi del condominio. Indirizzi e credenziali di PostgreSQL, Redis e NATS stanno nel Secret
-# condominio-endpoints, la configurazione del .env nel Secret condominio-env: li scrive "make secrets".
-# I servizi puntano a quelli condivisi del control plane (k8s-services) o a quelli propri di ../local.
+# Servizi del condominio. Indirizzi e credenziali di OpenBao, PostgreSQL, Redis e NATS stanno
+# nel Secret condominio-endpoints, scritto da "make secrets": puntano ai servizi condivisi del
+# control plane (k8s-services) o a quelli propri di ../local, secondo ../control-plane/k8s/config.toml.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

@@ -1,0 +1,56 @@
+# Configura l'OpenBao condiviso per il condominio ed esce. Il token root arriva dal Secret
+# condominio-openbao-root, che "make shared-openbao" crea solo per la durata del Job e poi cancella.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: condominio-openbao-bootstrap
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app: condominio-openbao-bootstrap
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: openbao-init
+          image: openbao/openbao:2.7.2
+          command: ["/bin/sh", "/bootstrap.sh"]
+          env:
+            - name: BAO_ADDR
+              value: __BAO_ADDR__
+            - name: BAO_BOOTSTRAP_MODE
+              value: configure
+            - name: BAO_ROOT_TOKEN_FILE
+              value: /run/secrets/bao-root/token
+            - name: BAO_FILES_OWNER
+              value: "1000:1000" # utente "node" dei container del condominio
+          volumeMounts:
+            - name: script
+              mountPath: /bootstrap.sh
+              subPath: bootstrap.sh
+              readOnly: true
+            - name: bootstrap
+              mountPath: /bootstrap
+            - name: root-token
+              mountPath: /run/secrets/bao-root
+              readOnly: true
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+      volumes:
+        - name: script
+          configMap:
+            name: condominio-openbao-bootstrap
+        - name: bootstrap
+          hostPath:
+            path: /data-plane/condominio/openbao/bootstrap
+            type: DirectoryOrCreate
+        - name: root-token
+          secret:
+            secretName: condominio-openbao-root
+            defaultMode: 0400

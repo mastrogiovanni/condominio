@@ -2,16 +2,21 @@
 # Collega il condominio ai servizi condivisi (indirizzi e Secret in config.toml, [services.*]) o ai
 # suoi servizi propri, secondo SHARED_* (calcolati da scripts/kind_config.py).
 #
-#   endpoints     Secret condominio-endpoints: NATS_URL, DATABASE_URL, REDIS_URL
-#   env FILE      Secret condominio-env dal .env (come env_file di compose: apici tolti)
+#   endpoints     Secret condominio-endpoints: BAO_ADDR, NATS_URL, DATABASE_URL, REDIS_URL
 #   postgres      utente e database "condominio" nel PostgreSQL condiviso (idempotente)
+#   openbao       KV, policy e AppRole del condominio nell'OpenBao condiviso (Job di bootstrap)
+#   bao ARGS...   CLI bao come amministratore nell'OpenBao condiviso
+#   bao-shell     shell nel pod dell'OpenBao condiviso, con la CLI già autenticata
 #
 # Variabili (le esporta il Makefile da .config.mk): KUBE_CONTEXT NAMESPACE MANIFEST_DIR K8S_DIR
-# SERVICES_NS SHARED_{POSTGRES,REDIS,NATS}
+# SERVICES_NS CP_DATA_PLANE_DIR SHARED_{OPENBAO,POSTGRES,REDIS,NATS} BAO_URL BAO_ADMIN_POD OPENBAO_MODE
 # PG_{HOST,PORT,DATABASE,USER,ADMIN_POD,ADMIN_USER,ADMIN_DB} REDIS_URL_BASE REDIS_PASSWORD_SECRET
 # NATS_URL_BASE NATS_TOKEN_SECRET
 # Le password non passano mai dagli argomenti dei comandi: solo da stdin o da file.
 set -euo pipefail
+
+JOB=condominio-openbao-bootstrap
+ROOT_SECRET=condominio-openbao-root
 
 k() { kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" "$@"; }
 svc() { kubectl --context "$KUBE_CONTEXT" -n "$SERVICES_NS" "$@"; }
@@ -56,12 +61,27 @@ require_service() {  # require_service URL-o-host VARIABILE: se è un Service di
 		"Manca il Service $ns/$name ($1): eseguire make up in $K8S_DIR, o $2=0 per usare quello del condominio"
 }
 
+bao_root_token() {
+	if [ "$OPENBAO_MODE" = dev ]; then
+		secret_value "$SERVICES_NS" openbao root-token
+	else
+		"$K8S_DIR/scripts/openbao.sh" token "$KUBE_CONTEXT" "$SERVICES_NS" "$CP_DATA_PLANE_DIR/control-plane/openbao"
+	fi
+}
+
 endpoints() {
 	local db_pw
 	env_file="$(mktemp)"
 	trap 'rm -f "$env_file"' EXIT
 	chmod 600 "$env_file"
 	db_pw="$(secret_value "$NAMESPACE" condominio-db password | urlencode)"
+
+	if [ "$SHARED_OPENBAO" = 1 ]; then
+		require_service "$BAO_URL" SHARED_OPENBAO
+		echo "BAO_ADDR=$BAO_URL"
+	else
+		echo "BAO_ADDR=http://condominio-openbao:8200"
+	fi >>"$env_file"
 
 	if [ "$SHARED_POSTGRES" = 1 ]; then
 		require_service "$PG_HOST" SHARED_POSTGRES
@@ -89,25 +109,6 @@ endpoints() {
 	echo "Secret condominio-endpoints aggiornato"
 }
 
-app_env() {  # app_env FILE: righe CHIAVE=valore, commenti e righe vuote ignorati, apici esterni tolti
-	[ -f "${1:-}" ] || die "Manca ${1:-il file .env}: cp .env.example .env e compilarlo"
-	python3 - "$1" <<'PY' | k create secret generic condominio-env --from-env-file=/dev/stdin \
-		--dry-run=client -o yaml | kubectl apply --context "$KUBE_CONTEXT" -f - >/dev/null
-import re, sys
-for line in open(sys.argv[1], encoding="utf-8"):
-    m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
-    if not m:
-        continue
-    key, value = m.groups()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        value = value[1:-1]
-    else:
-        value = re.sub(r"\s+#.*$", "", value)  # commento in fondo alla riga
-    print(f"{key}={value}")
-PY
-	echo "Secret condominio-env aggiornato da $1"
-}
-
 postgres() {
 	local pw
 	require_service "$PG_HOST" SHARED_POSTGRES
@@ -127,11 +128,50 @@ SQL
 	echo "PostgreSQL condiviso: utente $PG_USER e database $PG_DATABASE pronti"
 }
 
+openbao() {
+	local token manifest i succeeded failed
+	require_service "$BAO_URL" SHARED_OPENBAO
+	token="$(bao_root_token)" || die "Token root dell'OpenBao condiviso non disponibile (make openbao-token in $K8S_DIR)"
+	manifest="$(kubectl kustomize --load-restrictor LoadRestrictionsNone "$MANIFEST_DIR/shared/openbao-bootstrap" \
+		| sed "s|__BAO_ADDR__|$BAO_URL|")"
+
+	k delete job "$JOB" --ignore-not-found --wait >/dev/null
+	# Il token root resta nel namespace dell'app solo finché gira il Job
+	trap 'k delete secret "$ROOT_SECRET" --ignore-not-found >/dev/null' EXIT
+	printf '%s' "$token" | k create secret generic "$ROOT_SECRET" --from-file=token=/dev/stdin \
+		--dry-run=client -o yaml | kubectl apply --context "$KUBE_CONTEXT" -f - >/dev/null
+	printf '%s\n' "$manifest" | kubectl apply --context "$KUBE_CONTEXT" -f - >/dev/null
+
+	for i in $(seq 1 90); do
+		succeeded="$(k get job "$JOB" -o jsonpath='{.status.succeeded}')"
+		failed="$(k get job "$JOB" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}')"
+		[ "${succeeded:-0}" -ge 1 ] || [ "$failed" = True ] && break
+		sleep 2
+	done
+	k logs "job/$JOB" --tail=50 2>/dev/null || true
+	[ "${succeeded:-0}" -ge 1 ] || die "Il Job $JOB non è riuscito (OpenBao condiviso sigillato? make openbao-unseal in $K8S_DIR)"
+}
+
+bao_cli() {
+	require_service "$BAO_URL" SHARED_OPENBAO
+	# Il token passa da stdin, non dagli argomenti di kubectl exec
+	bao_root_token | svc exec -i "$BAO_ADMIN_POD" -c openbao -- \
+		sh -c 'read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; exec bao "$@"' bao "$@"
+}
+
+bao_shell() {
+	require_service "$BAO_URL" SHARED_OPENBAO
+	svc exec -it "$BAO_ADMIN_POD" -c openbao -- \
+		env BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN="$(bao_root_token)" sh
+}
+
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
 	endpoints) endpoints ;;
-	env) app_env "$@" ;;
 	postgres) postgres ;;
-	*) sed -n '2,13p' "$0" >&2; exit 2 ;;
+	openbao) openbao ;;
+	bao) bao_cli "$@" ;;
+	bao-shell) bao_shell ;;
+	*) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac

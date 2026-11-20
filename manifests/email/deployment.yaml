@@ -21,23 +21,34 @@ spec:
         runAsGroup: 1000
         runAsNonRoot: true
         fsGroup: 1000 # il Secret montato è leggibile dal gruppo
+      initContainers:
+        - name: wait-approle
+          image: busybox:1.36
+          command: ["sh", "-c", "until [ -s /run/secrets/bao/secret_id ]; do echo 'attendo le credenziali AppRole di OpenBao'; sleep 3; done"]
+          volumeMounts:
+            - name: approle
+              mountPath: /run/secrets/bao
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
       containers:
         - name: email
           image: condominio-email:kind
           imagePullPolicy: Never
           env:
-            - name: EMAIL_ENABLED
+            - name: BAO_ADDR
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: EMAIL_ENABLED
-                  optional: true
-            - name: LOG_LEVEL
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: LOG_LEVEL
-                  optional: true
+                  name: condominio-endpoints
+                  key: BAO_ADDR
+            - name: BAO_ROLE
+              value: email
+            - name: BAO_ROLE_ID_FILE
+              value: /run/secrets/bao/role_id
+            - name: BAO_SECRET_ID_FILE
+              value: /run/secrets/bao/secret_id
             - name: NATS_URL
               valueFrom:
                 secretKeyRef:
@@ -46,6 +57,9 @@ spec:
             - name: EMAIL_CONFIG
               value: /run/secrets/email/email.toml
           volumeMounts:
+            - name: approle
+              mountPath: /run/secrets/bao
+              readOnly: true
             - name: email-config
               mountPath: /run/secrets/email
               readOnly: true
@@ -54,6 +68,10 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: approle
+          hostPath:
+            path: /data-plane/condominio/openbao/bootstrap/approle/email
+            type: DirectoryOrCreate
         - name: email-config
           secret:
             secretName: condominio-email-config

@@ -84,10 +84,10 @@
 
       <h2>Configurazione e accesso</h2>
       <div class="prose">
-        <p>Impostazioni e segreti (token, chiavi, credenziali del portale, numeri autorizzati) stanno nel file
-          <code>.env</code> del computer del condominio, per esempio
-          <code>WHATSAPP_ALLOWED_SENDERS=…</code>; dopo una modifica
-          <code>docker compose up -d whatsapp</code>. L'elenco completo è in <code>docs/SICUREZZA.md</code>.</p>
+        <p>Impostazioni e segreti (token, chiavi, credenziali del portale, numeri autorizzati) stanno in
+          <b>OpenBao</b> e si cambiano dal computer del condominio con <code>scripts/bao</code>, per esempio
+          <code>scripts/bao set whatsapp WHATSAPP_ALLOWED_SENDERS=…</code> seguito da
+          <code>scripts/bao compose restart whatsapp</code>. La guida completa è in <code>docs/OPENBAO.md</code>.</p>
         <div class="tip">Questo pannello non è su internet: si apre solo da questo computer su
           <code>http://127.0.0.1:8088/</code>. Da un altro computer serve un tunnel SSH:
           <code>ssh -N -L 8088:127.0.0.1:8088 utente@server</code>, poi si apre lo stesso indirizzo.

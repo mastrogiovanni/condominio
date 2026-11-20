@@ -59,8 +59,8 @@
       <section id="disabled" class="state off" hidden>
         <div class="big">–</div>
         <div><h2>WhatsApp è spento</h2>
-          <p>Per attivarlo: <code>WHATSAPP_ENABLED=true</code> in <code>.env</code>, poi
-             <code>docker compose up -d whatsapp</code>.</p></div>
+          <p>Per attivarlo: <code>scripts/bao set whatsapp WHATSAPP_ENABLED=true</code>, poi
+             <code>scripts/bao compose restart whatsapp</code>.</p></div>
       </section>
 
       <section id="unreachable" class="state off" hidden>
@@ -70,8 +70,8 @@
 
       <div id="allowlist" class="banner" hidden>
         Nessun numero è autorizzato, quindi il bot non risponde a nessuno su WhatsApp. Aggiungi i numeri con
-        <code>WHATSAPP_ALLOWED_SENDERS=39333…,39340…</code> in <code>.env</code> e riavvia il servizio
-        con <code>docker compose up -d whatsapp</code>.
+        <code>scripts/bao set whatsapp WHATSAPP_ALLOWED_SENDERS=39333…,39340…</code> e riavvia il servizio
+        <code>whatsapp</code>.
       </div>
     </div>
   </main>

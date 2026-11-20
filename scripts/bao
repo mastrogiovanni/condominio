@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# OpenBao per l'Assistente del Condominio: avvio dello stack, sblocco, lettura e modifica dei
+# segreti. Guida completa: docs/OPENBAO.md
+#
+#   scripts/bao up [servizi...]        avvia OpenBao, poi tutto lo stack (docker compose up -d)
+#   scripts/bao compose <argomenti>    docker compose con le variabili lette da OpenBao
+#   scripts/bao status                 stato del server (inizializzato, sigillato...)
+#   scripts/bao unseal                 sblocca il server (chiede la chiave se openbao/init/unseal.key non c'è)
+#   scripts/bao paths                  elenca i percorsi del motore "condominio"
+#   scripts/bao get <percorso> [CHIAVE]          mostra un percorso (o un solo valore)
+#   scripts/bao set <percorso> CHIAVE=valore...  imposta valori (gli altri restano)
+#   scripts/bao set <percorso> CHIAVE            chiede il valore senza mostrarlo (per i segreti)
+#   scripts/bao unset <percorso> CHIAVE...       elimina chiavi da un percorso
+#   scripts/bao import-env [file]      importa variabili da file .env (senza argomenti: .env e mcp/.env, poi li riscrive)
+#   scripts/bao shell                  shell nel container con la CLI "bao" già autenticata
+#   scripts/bao cli <argomenti>        un comando "bao" qualsiasi come amministratore (es. cli policy list)
+#   scripts/bao ui                     indirizzo dell'interfaccia web e come entrare
+#
+# Dopo set/unset riavviare i servizi interessati: scripts/bao compose restart core (o telegram, web...)
+# I comandi di amministrazione usano il token root in openbao/init/root.token, oppure BAO_TOKEN.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+PORT="${BAO_PORT:-8200}"
+KV=condominio
+
+die() { echo "bao: $*" >&2; exit 1; }
+
+# docker compose per i soli comandi su OpenBao: le variabili obbligatorie dello stack (lette da
+# OpenBao, quindi non ancora disponibili) ricevono un segnaposto che non viene usato.
+dc_bao() {
+  PUBLIC_HOST="${PUBLIC_HOST:-unused}" ACME_EMAIL="${ACME_EMAIL:-unused}" docker compose "$@"
+}
+
+container() {
+  local id
+  id="$(dc_bao ps -q openbao 2>/dev/null || true)"
+  [ -n "$id" ] || die "il container openbao non è in esecuzione: scripts/bao up openbao"
+  echo "$id"
+}
+
+admin_token() {
+  if [ -n "${BAO_TOKEN:-}" ]; then echo "$BAO_TOKEN"; return; fi
+  [ -s openbao/init/root.token ] || die "manca il token: impostare BAO_TOKEN o ripristinare openbao/init/root.token (docs/OPENBAO.md)"
+  cat openbao/init/root.token
+}
+
+# bao <argomenti> eseguito nel container, autenticato come amministratore
+bao_admin() {
+  local c token
+  c="$(container)"
+  token="$(admin_token)"
+  BAO_TOKEN="$token" BAO_ADDR="http://127.0.0.1:8200" docker exec -i -e BAO_TOKEN -e BAO_ADDR "$c" bao "$@"
+}
+
+bootstrap() {
+  dc_bao up -d openbao openbao-init
+  local c state i
+  c="$(dc_bao ps -q openbao-init)"
+  for i in $(seq 1 60); do
+    state="$(docker inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null || echo starting)"
+    [ "$state" = healthy ] && return 0
+    if [ "$i" -eq 10 ] && ! [ -s openbao/init/unseal.key ]; then
+      echo "OpenBao è sigillato? In un altro terminale: scripts/bao unseal" >&2
+    fi
+    sleep 2
+  done
+  dc_bao logs --tail 20 openbao-init >&2
+  die "OpenBao non è pronto (vedi i log qui sopra)"
+}
+
+load_compose_env() {
+  local out
+  out="$(env -u BAO_TOKEN -u BAO_ROLE_ID_FILE -u BAO_SECRET_ID_FILE -u BAO_SECRET_PATHS \
+         BAO_ADDR="http://127.0.0.1:$PORT" BAO_ROLE=compose BAO_WAIT=20 python3 openbao_env.py --export)" \
+    || die "impossibile leggere il percorso \"compose\" da OpenBao (è avviato? scripts/bao status)"
+  eval "$out"
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  up)
+    bootstrap
+    load_compose_env
+    exec docker compose up -d "$@"
+    ;;
+  compose)
+    load_compose_env
+    exec docker compose "$@"
+    ;;
+  status)
+    bao_admin status || true
+    ;;
+  unseal)
+    c="$(container)"
+    if [ -s openbao/init/unseal.key ]; then
+      docker exec -e BAO_ADDR=http://127.0.0.1:8200 "$c" bao operator unseal "$(cat openbao/init/unseal.key)"
+    else
+      # Senza argomento la CLI chiede la chiave senza mostrarla
+      docker exec -it -e BAO_ADDR=http://127.0.0.1:8200 "$c" bao operator unseal
+    fi
+    ;;
+  paths)
+    bao_admin kv list "$KV/"
+    ;;
+  get)
+    [ $# -ge 1 ] || die "uso: scripts/bao get <percorso> [CHIAVE]"
+    if [ $# -ge 2 ]; then bao_admin kv get -field="$2" "$KV/$1"; echo; else bao_admin kv get "$KV/$1"; fi
+    ;;
+  set)
+    [ $# -ge 2 ] || die "uso: scripts/bao set <percorso> CHIAVE=valore... | scripts/bao set <percorso> CHIAVE"
+    path="$1"; shift
+    if [ $# -eq 1 ] && [[ "$1" != *=* ]]; then
+      read -r -s -p "Valore di $1 (non viene mostrato): " value; echo >&2
+      args=("$1=-"); input="$value"
+    else
+      args=("$@"); input=""
+    fi
+    # patch aggiunge o sostituisce le chiavi indicate; se il percorso non esiste ancora, put lo crea
+    if bao_admin kv metadata get "$KV/$path" >/dev/null 2>&1; then
+      printf '%s' "$input" | bao_admin kv patch "$KV/$path" "${args[@]}" >/dev/null
+    else
+      printf '%s' "$input" | bao_admin kv put "$KV/$path" "${args[@]}" >/dev/null
+    fi
+    echo "Salvato in $KV/$path. Riavviare i servizi che lo usano (docs/OPENBAO.md, tabella dei percorsi)."
+    ;;
+  unset)
+    [ $# -ge 2 ] || die "uso: scripts/bao unset <percorso> CHIAVE..."
+    path="$1"; shift
+    keys="$(printf '%s\n' "$@" | python3 -c 'import json,sys; print(json.dumps({k.strip(): None for k in sys.stdin if k.strip()}))')"
+    # JSON merge patch: null elimina la chiave
+    printf '%s' "$keys" | bao_admin kv patch -method=patch "$KV/$path" - >/dev/null
+    echo "Eliminato da $KV/$path: $*"
+    ;;
+  import-env)
+    command -v uv >/dev/null || die "serve uv (https://docs.astral.sh/uv/)"
+    BAO_TOKEN="$(admin_token)" BAO_ADDR="http://127.0.0.1:$PORT" exec uv run --quiet python scripts/openbao_import_env.py "$@"
+    ;;
+  cli)
+    [ $# -ge 1 ] || die "uso: scripts/bao cli <argomenti di bao>"
+    bao_admin "$@"
+    ;;
+  shell)
+    c="$(container)"
+    token="$(admin_token)"
+    echo "CLI bao autenticata come amministratore. Esempi: bao kv list $KV/ · bao kv get $KV/telegram · exit per uscire" >&2
+    BAO_TOKEN="$token" docker exec -it -e BAO_TOKEN -e BAO_ADDR=http://127.0.0.1:8200 "$c" sh
+    ;;
+  ui)
+    echo "Interfaccia web: http://127.0.0.1:$PORT/ui/  (solo da questo computer)"
+    echo "Metodo di accesso: Token. Token root: cat openbao/init/root.token"
+    echo "I segreti sono nel motore \"$KV\" (Secrets Engines > $KV/)."
+    echo "Da un altro computer: ssh -L $PORT:127.0.0.1:$PORT <utente>@<questo-computer>, poi la stessa pagina."
+    ;;
+  ""|-h|--help|help)
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    die "comando sconosciuto: $cmd (scripts/bao help)"
+    ;;
+esac

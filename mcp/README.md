@@ -28,16 +28,23 @@ Serve [uv](https://docs.astral.sh/uv/) con Python 3.12 o successivo.
 ```bash
 cd mcp
 uv sync
-cp .env.example .env     # poi compilare le credenziali
+cp .env.example .env     # riferimento a OpenBao (BAO_ROLE=mcp): vedi ../docs/OPENBAO.md
 uv run cedhouse-mcp      # avvio su stdio (per verificare che parta: Ctrl+C per uscire)
 ```
 
-### Configurazione (`mcp/.env` oppure variabili d'ambiente)
+### Configurazione (OpenBao oppure variabili d'ambiente)
 
-I server leggono `mcp/.env`, poi il `.env` del progetto, poi la cartella corrente. Le variabili
-d'ambiente hanno la precedenza. Ogni variabile va scritta **in un solo file**: le credenziali CedHouse
-stanno nel `.env` del progetto (le usa anche Docker), mentre `mcp/.env` contiene solo le impostazioni
-locali (es. `CEDHOUSE_SOLO_DATI_PERSONALI`, `GESTENDO_*`).
+I server leggono `mcp/.env`, poi il `.env` del progetto, poi la cartella corrente; infine OpenBao
+([../docs/OPENBAO.md](../docs/OPENBAO.md)) riempie le variabili ancora vuote. Le variabili d'ambiente
+hanno la precedenza. Con `BAO_ROLE=mcp` (in `mcp/.env`) si leggono i percorsi `cedhouse` e
+`gestendo` (credenziali, condivise con il bot in Docker) e `mcp` (impostazioni solo locali, es.
+`CEDHOUSE_SOGGETTO`, `CEDHOUSE_SOLO_DATI_PERSONALI`, `GESTENDO_SOLA_LETTURA`):
+
+```bash
+scripts/bao set mcp CEDHOUSE_SOLO_DATI_PERSONALI=true    # dalla cartella del progetto
+```
+
+Nel bot in Docker i server MCP ricevono le variabili dal core e non leggono OpenBao.
 
 | Variabile | Descrizione |
 |---|---|
@@ -173,6 +180,7 @@ mcp/
 ├── src/cedhouse_mcp/
 │   ├── client.py              # HTTP, login, sessione, filtri, cache
 │   ├── parsers.py             # HTML -> dati strutturati (funzioni pure)
+│   ├── openbao_env.py         # configurazione da OpenBao (copia di ../openbao_env.py)
 │   └── server.py              # definizione degli strumenti MCP
 └── tests/test_parsers.py
 ```
@@ -201,7 +209,7 @@ il gestionale della ditta di manutenzione. Serve a **segnalare guasti** creando 
 
 | Variabile | Descrizione |
 |---|---|
-| `GESTENDO_USERNAME`, `GESTENDO_PASSWORD` | credenziali, in `mcp/.env` o nel `.env` del progetto. Il server apre la pagina di login `https://app.gestendo.it/index.jsp`, che assegna il `JSESSIONID`, poi invia le credenziali. Quando la sessione scade ripete il login da solo. |
+| `GESTENDO_USERNAME`, `GESTENDO_PASSWORD` | credenziali, in OpenBao (percorso `gestendo`) o nelle variabili d'ambiente. Il server apre la pagina di login `https://app.gestendo.it/index.jsp`, che assegna il `JSESSIONID`, poi invia le credenziali. Quando la sessione scade ripete il login da solo. |
 | `GESTENDO_AMMINISTRATORE` | valore predefinito del campo AMMINISTRATORE dei nuovi interventi (es. `DI STEFANO M.`). |
 | `GESTENDO_SOLA_LETTURA` | `true`: lo strumento `crea_intervento` non viene registrato e il comando `crea` è disabilitato. |
 | `GESTENDO_STATE_FILE` | ultimo stato visto da `aggiornamenti_interventi`. Default: `~/.cache/gestendo-mcp/stato.json`. |

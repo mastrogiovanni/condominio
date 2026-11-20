@@ -62,7 +62,7 @@ point causes redelivery, not loss or a second call to Pi.
 | Publishes | `condominio.out.<source>`, `condominio.event.<source>` |
 | Reads | KV bucket `condominio_status` (channel status for the dashboard) |
 | Storage | PostgreSQL table `messages`; volume `pi-agent` (Pi sessions in `/data/pi-agent/sessions/chat-<chat_id>/`); `documenti/` mounted read-only |
-| Secrets | LLM provider keys, CedHouse/Gestendo credentials (from `.env`); `DATABASE_URL` from `compose.yaml` |
+| Secrets | LLM provider keys, CedHouse/Gestendo credentials (read from OpenBao at startup, AppRole `core`; see [OPENBAO.md](OPENBAO.md)); `DATABASE_URL` from `compose.yaml` |
 | Port | 8080 internal; published only as `127.0.0.1:${DASHBOARD_PORT:-8088}` (no Traefik route) |
 
 Processing per message (`Core.process`): duplicate check → access (decided by the bot) → rate limit

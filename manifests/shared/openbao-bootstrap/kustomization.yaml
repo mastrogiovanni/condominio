@@ -1,0 +1,21 @@
+# Con l'OpenBao condiviso del control plane: "make shared-openbao" lancia questo Job, che con il
+# token root del control plane crea motore KV, policy e AppRole del condominio (lo stesso
+# openbao/bootstrap.sh di compose, in modalità "configure") e scrive le credenziali AppRole in
+# /data-plane/condominio/openbao/bootstrap/approle. __BAO_ADDR__ lo sostituisce il Makefile.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: k8s-local
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: condominio
+    includeTemplates: true
+
+resources:
+  - job.yaml
+
+configMapGenerator:
+  - name: condominio-openbao-bootstrap
+    files:
+      - bootstrap.sh=../../../openbao/bootstrap.sh

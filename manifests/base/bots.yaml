@@ -1,5 +1,5 @@
-# Bot dei canali: ricevono dal Secret condominio-env (creato da .env) solo le variabili del
-# proprio canale (niente chiavi LLM né credenziali CedHouse). Con il canale spento restano fermi senza errori.
+# Bot dei canali: leggono da OpenBao solo i percorsi del proprio canale (niente chiavi LLM
+# né credenziali CedHouse). Con il canale spento in OpenBao restano fermi senza errori.
 # ATTENZIONE: non tenerli accesi insieme allo stack docker compose (stesso account Telegram/WhatsApp).
 apiVersion: apps/v1
 kind: Deployment
@@ -22,50 +22,53 @@ spec:
         runAsUser: 1000 # utente "node" delle immagini
         runAsGroup: 1000
         runAsNonRoot: true
+      initContainers:
+        # Le credenziali AppRole le scrive openbao-init al primo avvio: si aspetta che ci siano
+        - name: wait-approle
+          image: busybox:1.36
+          command: ["sh", "-c", "until [ -s /run/secrets/bao/secret_id ]; do echo 'attendo le credenziali AppRole di OpenBao'; sleep 3; done"]
+          volumeMounts:
+            - name: approle
+              mountPath: /run/secrets/bao
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
       containers:
         - name: telegram
           image: condominio-telegram:kind
           imagePullPolicy: Never
           env:
-            - name: TELEGRAM_ENABLED
+            - name: BAO_ADDR
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: TELEGRAM_ENABLED
-                  optional: true
-            - name: BOT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: BOT_API_KEY
-                  optional: true
-            - name: ALLOWED_USER_IDS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: ALLOWED_USER_IDS
-                  optional: true
-            - name: ALLOWED_CHAT_IDS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: ALLOWED_CHAT_IDS
-                  optional: true
-            - name: LOG_LEVEL
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: LOG_LEVEL
-                  optional: true
+                  name: condominio-endpoints
+                  key: BAO_ADDR
+            - name: BAO_ROLE
+              value: telegram
+            - name: BAO_ROLE_ID_FILE
+              value: /run/secrets/bao/role_id
+            - name: BAO_SECRET_ID_FILE
+              value: /run/secrets/bao/secret_id
             - name: NATS_URL
               valueFrom:
                 secretKeyRef:
                   name: condominio-endpoints
                   key: NATS_URL
+          volumeMounts:
+            - name: approle
+              mountPath: /run/secrets/bao
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: approle
+          hostPath:
+            path: /data-plane/condominio/openbao/bootstrap/approle/telegram
+            type: DirectoryOrCreate
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -90,41 +93,44 @@ spec:
         runAsUser: 1000 # utente "node" delle immagini
         runAsGroup: 1000
         runAsNonRoot: true
+      initContainers:
+        # Le credenziali AppRole le scrive openbao-init al primo avvio: si aspetta che ci siano
+        - name: wait-approle
+          image: busybox:1.36
+          command: ["sh", "-c", "until [ -s /run/secrets/bao/secret_id ]; do echo 'attendo le credenziali AppRole di OpenBao'; sleep 3; done"]
+          volumeMounts:
+            - name: approle
+              mountPath: /run/secrets/bao
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
       containers:
         - name: whatsapp
           image: condominio-whatsapp:kind
           imagePullPolicy: Never
           env:
-            - name: WHATSAPP_ENABLED
+            - name: BAO_ADDR
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_ENABLED
-                  optional: true
-            - name: WHATSAPP_ALLOWED_SENDERS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_ALLOWED_SENDERS
-                  optional: true
-            - name: WHATSAPP_REPLY_DELAY_MS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_REPLY_DELAY_MS
-                  optional: true
-            - name: LOG_LEVEL
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: LOG_LEVEL
-                  optional: true
+                  name: condominio-endpoints
+                  key: BAO_ADDR
+            - name: BAO_ROLE
+              value: whatsapp
+            - name: BAO_ROLE_ID_FILE
+              value: /run/secrets/bao/role_id
+            - name: BAO_SECRET_ID_FILE
+              value: /run/secrets/bao/secret_id
             - name: NATS_URL
               valueFrom:
                 secretKeyRef:
                   name: condominio-endpoints
                   key: NATS_URL
           volumeMounts:
+            - name: approle
+              mountPath: /run/secrets/bao
+              readOnly: true
             - name: whatsapp-auth
               mountPath: /data/whatsapp-auth
           securityContext:
@@ -132,6 +138,10 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: approle
+          hostPath:
+            path: /data-plane/condominio/openbao/bootstrap/approle/whatsapp
+            type: DirectoryOrCreate
         - name: whatsapp-auth
           hostPath:
             path: /data-plane/condominio/whatsapp-auth

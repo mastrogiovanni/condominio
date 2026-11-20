@@ -4,9 +4,7 @@
 #   make up              immagini, Secret, manifest e include /condominio su ingress-root
 #   make down            toglie l'app dal cluster (i dati in ../data-plane/condominio restano)
 #   make redeploy-fast   riapplica i manifest e riavvia, senza ricostruire le immagini
-#   make status | logs S=core | dashboard
-#
-# Configurazione e segreti dell'app: .env (come docker compose), copiato nel Secret condominio-env.
+#   make status | logs S=core | dashboard | bao ARGS="kv list condominio/"
 #
 # Configurazione: config.toml (l'unica fonte, come ../control-plane/k8s/config.toml). A ogni
 # esecuzione scripts/kind_config.py la traduce in .config.mk; `make config` mostra i valori effettivi.
@@ -46,22 +44,22 @@ KUSTOMIZE := kubectl kustomize --load-restrictor LoadRestrictionsNone
 KUBECTL := kubectl --context $(KUBE_CONTEXT) -n $(NAMESPACE)
 KIND_REGISTRY_SCRIPT := $(CONDOMINIO_DIR)/scripts/kind-registry.sh
 INCLUDE_SCRIPT := $(K8S_DIR)/scripts/httpproxy-include.sh
-ENV_FILE ?= $(CONDOMINIO_DIR)/.env
+BAO_ROOT_TOKEN := $(DATA_DIR)/openbao/bootstrap/init/root.token
 
 # Servizi propri del condominio (manifests/local/<nome>) solo dove non si usano quelli condivisi
-LOCAL_INFRA := $(if $(filter 1,$(SHARED_POSTGRES)),,db) $(if $(filter 1,$(SHARED_REDIS)),,redis) \
-	$(if $(filter 1,$(SHARED_NATS)),,nats)
-SHARED_INFRA := $(filter-out $(LOCAL_INFRA),db redis nats)
+LOCAL_INFRA := $(if $(filter 1,$(SHARED_OPENBAO)),,openbao) $(if $(filter 1,$(SHARED_POSTGRES)),,db) \
+	$(if $(filter 1,$(SHARED_REDIS)),,redis) $(if $(filter 1,$(SHARED_NATS)),,nats)
+SHARED_INFRA := $(filter-out $(LOCAL_INFRA),openbao db redis nats)
 INFRA := $(addprefix condominio-,$(LOCAL_INFRA))
 SERVICES_SCRIPT := $(CONDOMINIO_DIR)/scripts/kind-services.sh
 # Per scripts/kind-services.sh
-export K8S_DIR KUBE_CONTEXT NAMESPACE MANIFEST_DIR SERVICES_NS \
-	SHARED_POSTGRES SHARED_REDIS SHARED_NATS \
+export K8S_DIR KUBE_CONTEXT NAMESPACE MANIFEST_DIR SERVICES_NS CP_DATA_PLANE_DIR \
+	SHARED_OPENBAO SHARED_POSTGRES SHARED_REDIS SHARED_NATS BAO_URL BAO_ADMIN_POD OPENBAO_MODE \
 	PG_HOST PG_PORT PG_DATABASE PG_USER PG_ADMIN_POD PG_ADMIN_USER PG_ADMIN_DB \
 	REDIS_URL_BASE REDIS_PASSWORD_SECRET NATS_URL_BASE NATS_TOKEN_SECRET
 
 .PHONY: up down build load push image registry data-plane documenti secrets shared apply tls rollout \
-	redeploy redeploy-fast status logs dashboard services-info config
+	redeploy redeploy-fast status logs dashboard bao bao-shell bao-ui services-info config
 
 up: image apply rollout
 	@echo
@@ -76,14 +74,14 @@ up: image apply rollout
 		echo "  TLS non ancora attivo: in $(K8S_DIR) eseguire make cert"; \
 	fi
 	@echo "  amministrazione: make dashboard  (http://127.0.0.1:$(DASHBOARD_PORT)/, solo in locale)"
-	@echo "  configurazione: $(ENV_FILE) -> Secret condominio-env (dopo una modifica: make redeploy-fast)"
+	@echo "  configurazione: OpenBao $(if $(filter 1,$(SHARED_OPENBAO)),condiviso del control plane,del condominio), KV condominio/ vuoto al primo avvio -> docs/KUBERNETES.md"
 
 down:
 	@$(INCLUDE_SCRIPT) remove $(KUBE_CONTEXT) $(NAMESPACE) $(INGRESS_ROOT) condominio $(NAMESPACE) $(CONTEXT_ROOT) || true
 	$(KUSTOMIZE) $(EMAIL_MANIFEST_DIR) | kubectl delete -f - --context $(KUBE_CONTEXT) --ignore-not-found
 	$(KUSTOMIZE) $(MANIFEST_DIR) | kubectl delete -f - --context $(KUBE_CONTEXT) --ignore-not-found
 	@echo "condominio tolto dal cluster $(KIND_CLUSTER). Restano i dati in $(DATA_DIR), quelli nei servizi"
-	@echo "condivisi di $(SERVICES_NS) e i Secret condominio-db / condominio-endpoints / condominio-env / condominio-email-config"
+	@echo "condivisi di $(SERVICES_NS) e i Secret condominio-db / condominio-endpoints / condominio-email-config"
 
 # --- Immagini ------------------------------------------------------------------
 
@@ -112,7 +110,8 @@ endif
 # --- Dati e Secret ---------------------------------------------------------------
 
 # Cartelle su ../data-plane/condominio (montato sul nodo Kind come /data-plane/condominio).
-# Quelle scritte dai container del condominio appartengono all'utente "node" (1000).
+# Quelle scritte dai container del condominio appartengono all'utente "node" (1000),
+# openbao/data all'utente "openbao" dell'immagine (100:1000).
 data-plane:
 	@mkdir -p $(DATA_DIR)
 	@touch $(DATA_DIR)/.kind-mount
@@ -123,9 +122,10 @@ data-plane:
 		exit 1; \
 	}
 	@docker exec $(KIND_NODE) sh -c 'set -e; cd $(NODE_DATA_DIR); \
-		mkdir -p db redis nats pi-agent documenti-scaricati whatsapp-auth webchat documenti; \
+		mkdir -p openbao/data openbao/bootstrap db redis nats pi-agent documenti-scaricati whatsapp-auth webchat documenti; \
 		chown 1000:1000 pi-agent documenti-scaricati whatsapp-auth webchat; \
-		chown $(shell id -u):$(shell id -g) documenti'
+		chown $(shell id -u):$(shell id -g) documenti; \
+		chown 100:1000 openbao/data'
 
 # documenti/ del repository (regolamento, tabelle...) -> letta dal core in sola lettura.
 # La cartella è dell'utente che lancia make (vedi data-plane); proprietario e gruppo non si copiano.
@@ -133,10 +133,8 @@ documenti: data-plane
 	rsync -rlt --chmod=Da+rx,Fa+r --delete $(CONDOMINIO_DIR)/documenti/ $(DATA_DIR)/documenti/
 
 # Password del database (utente condominio, proprio o condiviso) generata una volta sola;
-# condominio-endpoints con indirizzi e credenziali dei servizi; condominio-env dal .env (configurazione
-# e segreti dell'app, come env_file di compose); email.toml solo con WITH_EMAIL=1
+# condominio-endpoints con indirizzi e credenziali dei servizi; email.toml solo con WITH_EMAIL=1
 secrets:
-	@$(SERVICES_SCRIPT) env $(ENV_FILE)
 	@$(KUBECTL) get secret condominio-db >/dev/null 2>&1 || { \
 		$(KUBECTL) create secret generic condominio-db --from-literal=password="$$(openssl rand -hex 24)" && \
 		echo "Creato il Secret condominio-db"; \
@@ -175,11 +173,14 @@ apply: documenti
 	@$(INCLUDE_SCRIPT) add $(KUBE_CONTEXT) $(NAMESPACE) $(INGRESS_ROOT) condominio $(NAMESPACE) $(CONTEXT_ROOT)
 	@$(MAKE) --no-print-directory tls
 
-# Prepara i servizi condivisi: utente e database in PostgreSQL.
+# Prepara i servizi condivisi: utente/database in PostgreSQL, KV/policy/AppRole in OpenBao.
 # Redis e NATS non hanno bisogno di nulla oltre alle credenziali in condominio-endpoints.
 shared:
 ifeq ($(SHARED_POSTGRES),1)
 	@$(SERVICES_SCRIPT) postgres
+endif
+ifeq ($(SHARED_OPENBAO),1)
+	@$(SERVICES_SCRIPT) openbao
 endif
 
 config:
@@ -198,7 +199,7 @@ tls:
 	fi
 
 # Stesso tag a ogni build: il riavvio fa ripartire i pod con l'immagine nuova.
-# La chat web resta "non pronta" finché non è abilitata in .env: non si aspetta.
+# La chat web resta "non pronta" finché non è abilitata in OpenBao: non si aspetta.
 rollout:
 	@for d in $(INFRA); do $(KUBECTL) rollout status deployment/$$d --timeout=180s || exit 1; done
 	$(KUBECTL) rollout restart $(addprefix deployment/,$(DEPLOYMENTS))
@@ -206,7 +207,7 @@ rollout:
 		$(KUBECTL) rollout status deployment/$$d --timeout=180s || exit 1; \
 	done
 	@$(KUBECTL) rollout status deployment/condominio-web --timeout=60s \
-		|| echo "condominio-web non è pronta: WEBCHAT_ENABLED e WEBCHAT_ACCESS_CODE sono impostati in .env? (docs/KUBERNETES.md)"
+		|| echo "condominio-web non è pronta: WEBCHAT_ENABLED e WEBCHAT_ACCESS_CODE sono impostati in OpenBao? (docs/KUBERNETES.md)"
 
 redeploy: image apply rollout
 
@@ -226,3 +227,35 @@ logs:
 dashboard:
 	@echo "Amministrazione: http://127.0.0.1:$(DASHBOARD_PORT)/  (Ctrl-C per chiudere)"
 	$(KUBECTL) port-forward --address 127.0.0.1 service/condominio-core $(DASHBOARD_PORT):8080
+
+# CLI "bao" come amministratore nell'OpenBao in uso: quello condiviso del control plane (token
+# root dal control plane) o quello del condominio (token root scritto da openbao-init), es.
+#   make bao ARGS="kv list condominio/"
+#   make bao ARGS="kv patch condominio/webchat WEBCHAT_ENABLED=true WEBCHAT_ACCESS_CODE=AB12C"
+ARGS ?= status
+ifeq ($(SHARED_OPENBAO),1)
+bao:
+	@$(SERVICES_SCRIPT) bao $(ARGS)
+
+bao-shell:
+	@$(SERVICES_SCRIPT) bao-shell
+
+bao-ui:
+	@echo "OpenBao condiviso: http://127.0.0.1:8200/ui  (token: make openbao-token in $(K8S_DIR); Ctrl-C per chiudere)"
+	kubectl --context $(KUBE_CONTEXT) -n $(SERVICES_NS) port-forward --address 127.0.0.1 $(BAO_ADMIN_POD) 8200:8200
+else
+bao:
+	@test -s $(BAO_ROOT_TOKEN) || { echo "Manca $(BAO_ROOT_TOKEN): OpenBao è stato inizializzato? (make status)"; exit 1; }
+	@# Il token passa da stdin, non dagli argomenti di kubectl exec
+	@$(KUBECTL) exec -i deployment/condominio-openbao -c openbao -- \
+		sh -c 'read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; exec bao "$$@"' bao $(ARGS) < $(BAO_ROOT_TOKEN)
+
+bao-shell:
+	@test -s $(BAO_ROOT_TOKEN) || { echo "Manca $(BAO_ROOT_TOKEN)"; exit 1; }
+	@$(KUBECTL) exec -it deployment/condominio-openbao -c openbao -- \
+		env BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN="$$(cat $(BAO_ROOT_TOKEN))" sh
+
+bao-ui:
+	@echo "OpenBao: http://127.0.0.1:8200/ui  (token: $(BAO_ROOT_TOKEN); Ctrl-C per chiudere)"
+	$(KUBECTL) port-forward --address 127.0.0.1 service/condominio-openbao 8200:8200
+endif
