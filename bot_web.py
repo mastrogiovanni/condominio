@@ -32,7 +32,8 @@ class WebChannel(Channel):
         self.chat = webchat.WebChat(data_dir, self.submit_web,
                                     access_code=os.getenv("WEBCHAT_ACCESS_CODE", "").strip(),
                                     secret=os.getenv("WEBCHAT_SECRET"),
-                                    trust_proxy=env_flag("WEBCHAT_TRUST_PROXY", default=False))
+                                    trust_proxy=env_flag("WEBCHAT_TRUST_PROXY", default=False),
+                                    context_root=os.getenv("WEBCHAT_CONTEXT_ROOT", ""))
 
     async def submit_web(self, chat_id: str, text: str, msg_id: str):
         await self.submit(Inbound(

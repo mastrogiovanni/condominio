@@ -1,0 +1,65 @@
+# Configurazione del condominio su Kubernetes (Kind di ../control-plane/k8s): l'unica fonte per `make up`.
+#
+# - I percorsi relativi partono da questa cartella.
+# - Le chiavi assenti o vuote ("") prendono i default di scripts/kind_config.py, molti dei quali
+#   vengono dalla configurazione del control plane (`make config` mostra il risultato).
+# - Le variabili da riga di comando vincono per una volta: `make up SHARED_REDIS=0 WITH_EMAIL=1`.
+# - Niente segreti qui: password e token stanno nei Secret di Kubernetes indicati sotto; la
+#   configurazione dell'app (chiavi LLM, token dei bot...) sta in .env, come per docker compose.
+# - Docker compose non legge questo file.
+
+[cluster]
+control_plane = "../control-plane/k8s"  # cartella del control plane (config.toml, script)
+context = ""                            # vuoto: kind-<nome cluster> del control plane
+kind_cluster = ""                       # vuoto: [cluster] name del control plane
+namespace = ""                          # vuoto: [cluster] namespace del control plane (k8s-local)
+data_dir = ""                           # vuoto: <data_plane_dir del control plane>/condominio
+node_data_dir = "/data-plane/condominio" # la stessa cartella vista dal nodo Kind
+
+[images]
+registry = true                         # registry locale di Kind (false: kind load docker-image)
+registry_port = 5001
+tag = "kind"
+
+[ingress]
+context_root = "/condominio"            # percorso della chat web su ingress-root
+ingress_root = "ingress-root"           # HTTPProxy radice del control plane
+tls_secret = ""                         # vuoto: [ingress] tls_secret del control plane
+
+[dashboard]
+local_port = 8088                       # make dashboard -> http://127.0.0.1:<porta>/
+
+[email]
+enabled = false                         # servizio bozze e-mail (WITH_EMAIL=1)
+config = "email.toml"                   # diventa il Secret condominio-email-config
+
+# ---------------------------------------------------------------------------
+# Servizi. mode:
+#   "auto"    condiviso se il control plane lo abilita ([services.<nome>] enabled), altrimenti proprio
+#   "shared"  sempre quello all'indirizzo indicato qui sotto
+#   "local"   sempre quello proprio del condominio (manifests/local/<nome>, dati in data_dir)
+# Gli indirizzi valgono solo per i servizi condivisi; quelli propri hanno nomi fissi (condominio-*).
+# I riferimenti ai Secret sono "namespace/secret/chiave".
+# ---------------------------------------------------------------------------
+[services]
+namespace = "k8s-services"              # namespace dei servizi condivisi
+
+[services.postgres]
+mode = "auto"
+host = "postgres.k8s-services.svc.cluster.local"
+port = 5432
+database = "condominio"                 # creato da make up, con l'utente qui sotto come proprietario
+user = "condominio"                     # password generata nel Secret k8s-local/condominio-db
+admin_pod = "postgres-0"                # pod (nel namespace dei servizi) dove gira psql da amministratore
+admin_user = ""                         # vuoto: [services.postgres] user del control plane
+admin_database = ""                     # vuoto: [services.postgres] database del control plane
+
+[services.redis]
+mode = "auto"
+url = "redis://redis.k8s-services.svc.cluster.local:6379/0"  # /<n>: database Redis
+password_secret = "k8s-services/redis/password"
+
+[services.nats]
+mode = "auto"                           # condiviso solo con JetStream attivo nel control plane
+url = "nats://nats.k8s-services.svc.cluster.local:4222"
+token_secret = "k8s-services/nats/token"

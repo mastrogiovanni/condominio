@@ -257,4 +257,6 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `mcp/` | Server MCP del portale CedHouse e del gestionale interventi Gestendo (con il comando `gestendo`) |
 
 Architettura ed endpoint: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Messaggi NATS: [docs/NATS.md](docs/NATS.md).
-Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Test: `./tests/run.sh`.
+Sicurezza e variabili di configurazione: [docs/SICUREZZA.md](docs/SICUREZZA.md). Deploy sul cluster Kind di
+`../control-plane/k8s` (chat web su `/condominio/`): `make up`, vedi [docs/KUBERNETES.md](docs/KUBERNETES.md).
+Test: `./tests/run.sh`.

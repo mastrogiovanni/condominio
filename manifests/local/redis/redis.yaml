@@ -1,0 +1,68 @@
+# Archivio dei documenti scaricati dal portale (persistenza AOF). Lo raggiunge solo il core
+# (networkpolicy.yaml), come la rete interna "documenti" di compose.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: condominio-redis
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: condominio-redis
+  template:
+    metadata:
+      labels:
+        app: condominio-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          args: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+                 "--save", "3600", "1", "--save", "300", "100", "--dir", "/data"]
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          securityContext:
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: data
+          hostPath:
+            path: /data-plane/condominio/redis
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: condominio-redis
+spec:
+  selector:
+    app: condominio-redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+# Come la rete interna "documenti" di compose.yaml: l'archivio solo dal core
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: condominio-redis
+spec:
+  podSelector:
+    matchLabels:
+      app: condominio-redis
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: condominio-core
+      ports:
+        - port: 6379

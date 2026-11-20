@@ -11,3 +11,6 @@ email.toml
 openbao/init/
 openbao/approle/
 *.pre-openbao
+
+# Generato da config.toml (scripts/kind_config.py)
+.config.mk

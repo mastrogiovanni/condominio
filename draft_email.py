@@ -20,7 +20,7 @@ from config import setup_logging
 
 setup_logging()
 
-from bus import EMAIL_RESULT_SUBJECT, NATS_URL, Bus, EmailDraft, new_id  # noqa: E402
+from bus import EMAIL_RESULT_SUBJECT, NATS_URL, Bus, EmailDraft, new_id, redact_url  # noqa: E402
 
 
 def parse_args(argv=None):
@@ -35,7 +35,7 @@ def parse_args(argv=None):
     body.add_argument("--body-file", metavar="FILE", help="file con il testo della mail (- = stdin)")
     p.add_argument("--html-file", metavar="FILE", help="versione HTML facoltativa")
     p.add_argument("--id", help="id della richiesta (stesso id = nessun doppione); default casuale")
-    p.add_argument("--nats-url", default=NATS_URL, help=f"default {NATS_URL} (variabile NATS_URL)")
+    p.add_argument("--nats-url", default=NATS_URL, help=f"default {redact_url(NATS_URL)} (variabile NATS_URL)")
     p.add_argument("--wait", type=float, default=0, metavar="SECONDI",
                    help="attende l'esito del salvataggio sul server IMAP")
     return p.parse_args(argv)
@@ -77,7 +77,7 @@ async def send(draft: EmailDraft, nats_url: str, wait: float) -> int:
     try:
         await asyncio.wait_for(bus.connect(), 15)
     except asyncio.TimeoutError:
-        print(f"NATS non raggiungibile ({nats_url})", file=sys.stderr)
+        print(f"NATS non raggiungibile ({redact_url(nats_url)})", file=sys.stderr)
         return 1
     try:
         results: asyncio.Queue = asyncio.Queue()

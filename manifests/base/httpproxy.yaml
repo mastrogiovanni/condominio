@@ -1,0 +1,21 @@
+# Proxy figlio: "make up" lo aggiunge come include /condominio su k8s-local/ingress-root
+# (control-plane/k8s/scripts/httpproxy-include.sh). Contour non toglie il prefisso: la chat
+# lo gestisce da sé con WEBCHAT_CONTEXT_ROOT=/condominio (web.yaml).
+apiVersion: projectcontour.io/v1
+kind: HTTPProxy
+metadata:
+  name: condominio
+spec:
+  routes:
+    - services:
+        - name: condominio-web
+          port: 80
+      # I condomini non hanno le credenziali Basic Auth del cluster: la chat ha già il suo
+      # codice d'accesso (WEBCHAT_ACCESS_CODE) e il cookie firmato.
+      authPolicy:
+        disabled: true
+      # /api/events è uno stream Server-Sent Events: niente limite sulla risposta; il ping ogni
+      # 20 s tiene viva la connessione entro il timeout di inattività.
+      timeoutPolicy:
+        response: infinity
+        idle: 5m

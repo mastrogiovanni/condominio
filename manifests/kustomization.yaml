@@ -1,0 +1,11 @@
+# Assistente del Condominio su Kind (control-plane/k8s): vedi docs/KUBERNETES.md.
+# "make up" applica base/ più, per ogni servizio che il control plane non offre, local/<servizio>
+# Questo file elenca tutto: lo usa "make down".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - base
+  - local/db
+  - local/redis
+  - local/nats

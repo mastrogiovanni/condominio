@@ -1,0 +1,138 @@
+# Bot dei canali: ricevono dal Secret condominio-env (creato da .env) solo le variabili del
+# proprio canale (niente chiavi LLM né credenziali CedHouse). Con il canale spento restano fermi senza errori.
+# ATTENZIONE: non tenerli accesi insieme allo stack docker compose (stesso account Telegram/WhatsApp).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: condominio-telegram
+spec:
+  replicas: 1
+  # Una sola istanza alla volta: due bot sullo stesso account Telegram/WhatsApp litigano
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: condominio-telegram
+  template:
+    metadata:
+      labels:
+        app: condominio-telegram
+    spec:
+      securityContext:
+        runAsUser: 1000 # utente "node" delle immagini
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: telegram
+          image: condominio-telegram:kind
+          imagePullPolicy: Never
+          env:
+            - name: TELEGRAM_ENABLED
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: TELEGRAM_ENABLED
+                  optional: true
+            - name: BOT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: BOT_API_KEY
+                  optional: true
+            - name: ALLOWED_USER_IDS
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: ALLOWED_USER_IDS
+                  optional: true
+            - name: ALLOWED_CHAT_IDS
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: ALLOWED_CHAT_IDS
+                  optional: true
+            - name: LOG_LEVEL
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: LOG_LEVEL
+                  optional: true
+            - name: NATS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-endpoints
+                  key: NATS_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: condominio-whatsapp
+spec:
+  replicas: 1
+  # Una sola istanza alla volta: due bot sullo stesso account Telegram/WhatsApp litigano
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: condominio-whatsapp
+  template:
+    metadata:
+      labels:
+        app: condominio-whatsapp
+    spec:
+      # Al posto di "init: true" di compose: il processo pause raccoglie i figli (Pi, MCP, Node)
+      shareProcessNamespace: true
+      securityContext:
+        runAsUser: 1000 # utente "node" delle immagini
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: whatsapp
+          image: condominio-whatsapp:kind
+          imagePullPolicy: Never
+          env:
+            - name: WHATSAPP_ENABLED
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: WHATSAPP_ENABLED
+                  optional: true
+            - name: WHATSAPP_ALLOWED_SENDERS
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: WHATSAPP_ALLOWED_SENDERS
+                  optional: true
+            - name: WHATSAPP_REPLY_DELAY_MS
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: WHATSAPP_REPLY_DELAY_MS
+                  optional: true
+            - name: LOG_LEVEL
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-env
+                  key: LOG_LEVEL
+                  optional: true
+            - name: NATS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: condominio-endpoints
+                  key: NATS_URL
+          volumeMounts:
+            - name: whatsapp-auth
+              mountPath: /data/whatsapp-auth
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: whatsapp-auth
+          hostPath:
+            path: /data-plane/condominio/whatsapp-auth
+            type: DirectoryOrCreate

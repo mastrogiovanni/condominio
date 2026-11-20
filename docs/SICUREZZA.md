@@ -132,6 +132,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `DASHBOARD_PORT` | 8088 | Porta dell'interfaccia di amministrazione, solo su `127.0.0.1` |
 | `WEBCHAT_ENABLED` | `true` | `false` spegne la chat web |
 | `WEBCHAT_PORT` | 8089 | Porta della chat web (con Docker è raggiungibile solo da Traefik) |
+| `WEBCHAT_CONTEXT_ROOT` | (vuoto) | Prefisso della chat web, es. `/condominio` dietro Contour (docs/KUBERNETES.md); vuoto = radice del sito |
 | `WEBCHAT_TRUST_PROXY` | `false` (`true` in `compose.yaml`) | Legge l'IP del client da `X-Forwarded-For`: solo dietro un proxy |
 | `PUBLIC_HOST` | — (obbligatoria) | Nome pubblicato da Traefik per la chat web |
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |

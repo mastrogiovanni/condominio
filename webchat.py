@@ -14,6 +14,11 @@ API (tutte con il cookie):
   GET  /api/messages  cronologia della conversazione
   POST /api/messages  {"text": "..."} nuovo messaggio (503 se la coda non è raggiungibile)
   GET  /api/events    Server-Sent Events: nuovi messaggi e indicatore "sta scrivendo"
+
+Context root (WEBCHAT_CONTEXT_ROOT, es. "/condominio"): app e API servite sotto quel prefisso
+(/condominio/, /condominio/api/session...), per stare dietro un proxy che non lo toglie
+(Contour in Kubernetes). Vuoto = radice del sito, come con Traefik in docker compose.
+Le pagine usano solo percorsi relativi, quindi funzionano con qualsiasi prefisso.
 """
 import asyncio
 import hashlib
@@ -60,6 +65,16 @@ TYPING_TTL = 360             # "sta scrivendo" si spegne da solo se la risposta 
 
 # submit(chat_id, text, msg_id): mette il messaggio in coda; solleva un'eccezione se non ci riesce
 Submit = Callable[[str, str, str], Awaitable[None]]
+
+
+def normalize_context_root(value: str | None) -> str:
+    """"" (radice) oppure "/prefisso" senza "/" finale: "condominio/" -> "/condominio"."""
+    value = (value or "").strip().strip("/")
+    if not value:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*", value):
+        raise ValueError(f"context root non valido: {value!r}")
+    return "/" + value
 
 
 def _now() -> str:
@@ -119,8 +134,9 @@ class Conversation:
 
 class WebChat:
     def __init__(self, data_dir: str, submit: Submit, access_code: str | None = None,
-                 secret: str | None = None, trust_proxy: bool = False):
+                 secret: str | None = None, trust_proxy: bool = False, context_root: str = ""):
         self.data_dir = data_dir
+        self.context_root = normalize_context_root(context_root)
         # Dietro Traefik tutte le richieste arrivano dall'IP del proxy: l'IP vero è in X-Forwarded-For
         self.trust_proxy = trust_proxy
         self.submit = submit
@@ -164,10 +180,19 @@ class WebChat:
             return None
         return "web-" + hashlib.sha256(token.encode()).hexdigest()[:24]
 
+    def request_cookie(self, request: web.Request) -> str | None:
+        """Il cookie della chat valido fra quelli ricevuti. Il browser può mandarne più d'uno con lo
+        stesso nome (es. uno vecchio con Path=/ dalla chat alla radice del sito, con compose, e
+        quello di /condominio/): request.cookies ne terrebbe solo l'ultimo, cioè quello vecchio."""
+        values = [v for k, _, v in (part.strip().partition("=")
+                                    for header in request.headers.getall("Cookie", [])
+                                    for part in header.split(";")) if k == COOKIE_NAME]
+        return next((v for v in values if self.chat_id_of(v)), values[0] if values else None)
+
     def _set_cookie(self, request: web.Request, response: web.Response, value: str):
         secure = request.secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
         response.set_cookie(COOKIE_NAME, value, max_age=COOKIE_MAX_AGE, httponly=True,
-                            samesite="Strict", secure=secure, path="/")
+                            samesite="Strict", secure=secure, path=self.context_root + "/")
 
     # --- Conversazioni -------------------------------------------------------
 
@@ -212,7 +237,7 @@ class WebChat:
     # --- HTTP ----------------------------------------------------------------
 
     def _chat_id(self, request: web.Request) -> str:
-        chat_id = self.chat_id_of(request.cookies.get(COOKIE_NAME))
+        chat_id = self.chat_id_of(self.request_cookie(request))
         if chat_id is None:
             raise web.HTTPUnauthorized(text="Accesso non autorizzato")
         return chat_id
@@ -247,7 +272,7 @@ class WebChat:
         return body
 
     async def session(self, request: web.Request) -> web.Response:
-        cookie = request.cookies.get(COOKIE_NAME)
+        cookie = self.request_cookie(request)
         if self.chat_id_of(cookie) is None:
             if self.access_code:
                 return web.json_response({"authorized": False, "needs_code": True})
@@ -270,7 +295,7 @@ class WebChat:
             self._login_failures[ip].append(time.monotonic())
             log.warning("Codice d'accesso errato dalla chat web (ip=%s)", ip)
             raise web.HTTPForbidden(text="Codice non valido")
-        cookie = request.cookies.get(COOKIE_NAME)
+        cookie = self.request_cookie(request)
         if self.chat_id_of(cookie) is None:
             cookie = self.new_cookie()
         response = web.json_response({"authorized": True})
@@ -341,7 +366,7 @@ class WebChat:
         return response
 
     async def static(self, request: web.Request) -> web.FileResponse:
-        name, content_type = STATIC_FILES[request.path]
+        name, content_type = STATIC_FILES[request.path[len(self.context_root):]]
         # Il service worker deve essere sempre aggiornato: è lui a gestire la cache dell'app
         cache = "no-cache" if name in ("index.html", "sw.js", "manifest.webmanifest") else "public, max-age=3600"
         return web.FileResponse(os.path.join(STATIC_DIR, name),
@@ -349,14 +374,21 @@ class WebChat:
 
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[_security_headers], client_max_size=64 * 1024)
+        root = self.context_root
         for path in STATIC_FILES:
-            app.router.add_get(path, self.static)
-        app.router.add_get("/api/session", self.session)
-        app.router.add_post("/api/login", self.login)
-        app.router.add_get("/api/messages", self.messages)
-        app.router.add_post("/api/messages", self.post_message)
-        app.router.add_get("/api/events", self.events)
+            app.router.add_get(root + path, self.static)
+        if root:
+            # "/condominio" senza "/" finale: i percorsi relativi della pagina non funzionerebbero
+            app.router.add_get(root, self._to_root)
+        app.router.add_get(root + "/api/session", self.session)
+        app.router.add_post(root + "/api/login", self.login)
+        app.router.add_get(root + "/api/messages", self.messages)
+        app.router.add_post(root + "/api/messages", self.post_message)
+        app.router.add_get(root + "/api/events", self.events)
         return app
+
+    async def _to_root(self, request: web.Request) -> web.Response:
+        raise web.HTTPPermanentRedirect(self.context_root + "/")
 
 
 def _sse(event: str, data: dict, event_id: int | None = None) -> bytes:
@@ -379,6 +411,6 @@ async def start(webchat: WebChat, port: int, host: str = "0.0.0.0") -> web.AppRu
     runner = web.AppRunner(webchat.build_app(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
-    log.info("Chat web in ascolto sulla porta %s%s", port,
+    log.info("Chat web in ascolto sulla porta %s, percorso %s/%s", port, webchat.context_root,
              " (con codice d'accesso)" if webchat.access_code else "")
     return runner

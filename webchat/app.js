@@ -133,7 +133,7 @@ async function api(path, options = {}) {
 
 function listen() {
   if (events) events.close();
-  events = new EventSource(`/api/events?after=${lastId}`);
+  events = new EventSource(`api/events?after=${lastId}`);
   events.addEventListener('open', () => { connected = true; updateStatus(); });
   events.addEventListener('message', (e) => {
     addMessage(JSON.parse(e.data));
@@ -158,7 +158,7 @@ async function send(text) {
   addMessage(local);
   render();
   try {
-    const res = await api('/api/messages', { method: 'POST', body: JSON.stringify({ text }) });
+    const res = await api('api/messages', { method: 'POST', body: JSON.stringify({ text }) });
     if (!res.ok) throw new Error(await res.text());
     const saved = await res.json();
     messages = messages.filter((m) => m !== local);
@@ -186,7 +186,7 @@ async function startChat() {
   $('login').hidden = true;
   chat.hidden = false;
   $('composer').hidden = false;
-  const res = await api('/api/messages');
+  const res = await api('api/messages');
   const data = await res.json();
   for (const m of data.messages) addMessage(m);
   typing = data.typing;
@@ -198,7 +198,7 @@ async function startChat() {
 
 async function boot() {
   try {
-    const res = await fetch('/api/session', { credentials: 'same-origin' });
+    const res = await fetch('api/session', { credentials: 'same-origin' });
     const s = await res.json();
     if (s.authorized) await startChat();
     else showLogin();
@@ -218,7 +218,7 @@ $('login').addEventListener('submit', async (e) => {
   e.preventDefault();
   const error = $('login-error');
   error.hidden = true;
-  const res = await fetch('/api/login', {
+  const res = await fetch('api/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -330,5 +330,5 @@ $('install-close').addEventListener('click', () => hideInstall(true));
 
 if (ios) offerInstall();
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();

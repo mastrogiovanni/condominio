@@ -1,0 +1,50 @@
+# Coda dei messaggi: JetStream su disco (messaggi e risposte sopravvivono ai riavvii)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: condominio-nats
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: condominio-nats
+  template:
+    metadata:
+      labels:
+        app: condominio-nats
+    spec:
+      containers:
+        - name: nats
+          image: nats:2.11-alpine
+          args: ["-js", "-sd", "/data", "-m", "8222"]
+          ports:
+            - containerPort: 4222
+            - containerPort: 8222
+          readinessProbe:
+            httpGet:
+              path: /healthz?js-enabled-only=true
+              port: 8222
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          securityContext:
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: data
+          hostPath:
+            path: /data-plane/condominio/nats
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: condominio-nats
+spec:
+  selector:
+    app: condominio-nats
+  ports:
+    - port: 4222
+      targetPort: 4222

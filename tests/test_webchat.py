@@ -80,6 +80,20 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get("/api/messages")).status, 401, value)
         self.assertIsNone(self.chat.chat_id_of(None))
 
+    async def test_valid_cookie_among_stale_duplicates(self):
+        """Cookie omonimo vecchio con Path=/ (chat alla radice del sito con compose): il browser
+        li manda entrambi e quello valido deve vincere, in qualunque ordine."""
+        res = await self.client.get("/api/session")
+        good = res.cookies[webchat.COOKIE_NAME].value
+        self.client.session.cookie_jar.clear()
+        stale = f"old.{'0' * 32}"
+        for header in (f"{webchat.COOKIE_NAME}={good}; {webchat.COOKIE_NAME}={stale}",
+                       f"{webchat.COOKIE_NAME}={stale}; {webchat.COOKIE_NAME}={good}"):
+            res = await self.client.get("/api/messages", headers={"Cookie": header})
+            self.assertEqual(res.status, 200, header)
+        res = await self.client.get("/api/messages", headers={"Cookie": f"{webchat.COOKIE_NAME}={stale}"})
+        self.assertEqual(res.status, 401)
+
     async def test_different_browsers_different_conversations(self):
         other = TestClient(self.client.server)
         try:
@@ -212,6 +226,50 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(texts, ["Ciao", "Risposta a: Ciao", "Un attimo…"])
         with self.assertRaises(ValueError):
             self.chat.deliver("../../etc/passwd", "x")
+
+
+class ContextRootTest(unittest.IsolatedAsyncioTestCase):
+    """Dietro Contour (Kubernetes) l'app sta sotto /condominio e il prefisso non viene tolto."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+        async def submit(chat_id, text, msg_id):
+            pass
+
+        self.chat = webchat.WebChat(self.tmp.name, submit, context_root="condominio/")
+        self.client = TestClient(TestServer(self.chat.build_app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+
+    def test_normalize(self):
+        self.assertEqual(webchat.normalize_context_root(""), "")
+        self.assertEqual(webchat.normalize_context_root("/"), "")
+        self.assertEqual(webchat.normalize_context_root("/condominio/"), "/condominio")
+        with self.assertRaises(ValueError):
+            webchat.normalize_context_root("/con dominio")
+
+    async def test_served_under_prefix(self):
+        res = await self.client.get("/condominio", allow_redirects=False)
+        self.assertEqual(res.status, 308)
+        self.assertEqual(res.headers["Location"], "/condominio/")
+        res = await self.client.get("/condominio/")
+        self.assertEqual(res.status, 200)
+        page = await res.text()
+        self.assertIn('src="app.js"', page)
+        self.assertNotIn('src="/', page)  # solo percorsi relativi
+        self.assertEqual((await self.client.get("/condominio/sw.js")).status, 200)
+        self.assertEqual((await self.client.get("/")).status, 404)
+        self.assertEqual((await self.client.get("/api/session")).status, 404)
+
+        res = await self.client.get("/condominio/api/session")
+        self.assertEqual(res.status, 200)
+        self.assertEqual(res.cookies[webchat.COOKIE_NAME]["path"], "/condominio/")
+        res = await self.client.post("/condominio/api/messages", json={"text": "Ciao"})
+        self.assertEqual(res.status, 201)
 
 
 if __name__ == "__main__":

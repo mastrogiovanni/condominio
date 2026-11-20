@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
@@ -203,6 +204,11 @@ class EmailDraft:
 # Connessione
 # ---------------------------------------------------------------------------
 
+def redact_url(url: str) -> str:
+    """URL senza credenziali, per i log: quello del NATS condiviso del cluster contiene il token."""
+    return re.sub(r"//[^@/]*@", "//***@", url)
+
+
 class Bus:
     def __init__(self, name: str, url: str = NATS_URL):
         self.name = name
@@ -234,7 +240,7 @@ class Bus:
         except BucketNotFoundError:
             self.kv = await self.js.create_key_value(KeyValueConfig(
                 bucket=STATUS_BUCKET, history=1, ttl=STATUS_TTL, storage=StorageType.MEMORY))
-        log.info("Collegato a NATS (%s)", self.url)
+        log.info("Collegato a NATS (%s)", redact_url(self.url))
 
     async def _ensure_stream(self, name: str, subjects: str):
         config = StreamConfig(

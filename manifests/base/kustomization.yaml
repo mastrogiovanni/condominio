@@ -1,0 +1,18 @@
+# Servizi del condominio. Indirizzi e credenziali di PostgreSQL, Redis e NATS stanno nel Secret
+# condominio-endpoints, la configurazione del .env nel Secret condominio-env: li scrive "make secrets".
+# I servizi puntano a quelli condivisi del control plane (k8s-services) o a quelli propri di ../local.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: k8s-local
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: condominio
+    includeTemplates: true
+
+resources:
+  - core.yaml
+  - bots.yaml
+  - web.yaml
+  - httpproxy.yaml
