@@ -6,7 +6,7 @@
 # che gli servono.
 #
 # Traefik pubblica su internet SOLO la chat web dei condomini: https://${PUBLIC_HOST}/ (PWA,
-# certificato Let's Encrypt). L'interfaccia di amministrazione resta su http://127.0.0.1:${DASHBOARD_PORT:-8088}/
+# certificato Let's Encrypt) e il webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook. L'interfaccia di amministrazione resta su http://127.0.0.1:${DASHBOARD_PORT:-8088}/
 # (solo da questo computer; da un altro: tunnel SSH, vedi README).
 # Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in
 # .env PUBLIC_HOST e ACME_EMAIL.
@@ -133,18 +133,40 @@ services:
     environment:
       NATS_URL: nats://nats:4222
       WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-baileys} # "cloud" = WhatsApp Business Cloud API (docs/WHATSAPP.md)
       WHATSAPP_ALLOWED_SENDERS: ${WHATSAPP_ALLOWED_SENDERS:-}
       WHATSAPP_REPLY_DELAY_MS: ${WHATSAPP_REPLY_DELAY_MS:-1500}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_API_VERSION: ${WHATSAPP_API_VERSION:-}
+      WHATSAPP_TYPING_INDICATOR: ${WHATSAPP_TYPING_INDICATOR:-true}
+      WHATSAPP_OPTIN: ${WHATSAPP_OPTIN:-off}
+      WHATSAPP_OPTIN_NOTICE: ${WHATSAPP_OPTIN_NOTICE:-}
+      WHATSAPP_OPTIN_REQUEST: ${WHATSAPP_OPTIN_REQUEST:-}
+      WHATSAPP_WEBHOOK_PORT: "8082"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       nats:
         condition: service_healthy
     volumes:
-      - whatsapp-auth:/data/whatsapp-auth
+      - whatsapp-auth:/data/whatsapp-auth # sessione Baileys e registro dei consensi (opt-in/STOP)
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    labels:
+      # Webhook della Cloud API (solo con WHATSAPP_PROVIDER=cloud): Meta vi invia i messaggi
+      # firmati con l'App Secret. Il resto dell'host resta alla chat web (priorità più alta qui).
+      - "traefik.enable=true"
+      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`) && Path(`/whatsapp/webhook`)"
+      - "traefik.http.routers.condominio-whatsapp.priority=100"
+      - "traefik.http.routers.condominio-whatsapp.entrypoints=websecure"
+      - "traefik.http.routers.condominio-whatsapp.tls=true"
+      - "traefik.http.routers.condominio-whatsapp.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.condominio-whatsapp.service=condominio-whatsapp"
+      - "traefik.http.services.condominio-whatsapp.loadbalancer.server.port=8082"
 
   web:
     build:

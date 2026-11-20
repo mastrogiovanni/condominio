@@ -1,6 +1,6 @@
 # Un'immagine per servizio, da un unico Dockerfile (compose.yaml sceglie il target):
 #   core       Pi + harness + server MCP CedHouse + dashboard
-#   whatsapp   ponte Baileys (Node) + bot Python
+#   whatsapp   bot Python: Cloud API di Meta (webhook) oppure ponte Baileys (Node)
 #   telegram   bot Python
 #   web        chat web (PWA) Python
 #   email      bozze di e-mail su IMAP (Aruba) + comando draft_email.py
@@ -50,10 +50,12 @@ FROM base AS whatsapp
 COPY whatsapp-bridge/package.json whatsapp-bridge/package-lock.json whatsapp-bridge/
 RUN cd whatsapp-bridge && npm ci --omit=dev
 COPY whatsapp-bridge/bridge.js whatsapp-bridge/
-COPY channel.py whatsapp.py bot_whatsapp.py ./
+COPY channel.py whatsapp.py whatsapp_cloud.py whatsapp_consent.py bot_whatsapp.py ./
 RUN mkdir -p /data/whatsapp-auth && chown -R node:node /data
-ENV WHATSAPP_AUTH_DIR=/data/whatsapp-auth
+ENV WHATSAPP_AUTH_DIR=/data/whatsapp-auth \
+    WHATSAPP_WEBHOOK_PORT=8082
 USER node
+EXPOSE 8082
 CMD ["/app/.venv/bin/python", "bot_whatsapp.py"]
 
 # --- Bot Telegram --------------------------------------------------------------

@@ -105,7 +105,9 @@ il bot Telegram resta spento. Non avviare anche `./run.sh telegram` con lo stess
 consente un solo processo in ascolto.
 
 > **Numero WhatsApp:** Baileys è un client non ufficiale e Meta ne vieta l'uso, quindi il numero può
-> essere sospeso. Meglio un numero dedicato.
+> essere sospeso. Per un uso stabile passa alla **WhatsApp Business Cloud API** ufficiale
+> (`WHATSAPP_PROVIDER=cloud`, niente QR): configurazione del portale Meta, variabili e opt-in/STOP in
+> [docs/WHATSAPP.md](docs/WHATSAPP.md).
 
 ## Chat web
 
