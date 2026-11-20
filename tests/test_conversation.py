@@ -183,5 +183,41 @@ class ConcludingToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(r.concluding_tool)
 
 
+class SystemPromptTest(unittest.TestCase):
+    """I recapiti di documenti/contatti.md finiscono nel prompt di sistema, al posto di {{CONTATTI}}."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.docs = os.path.join(self.tmp.name, "documenti")
+        os.makedirs(self.docs)
+
+    def render(self) -> str:
+        with open(pi_harness.render_system_prompt(self.tmp.name, self.docs), encoding="utf-8") as f:
+            return f.read()
+
+    def test_contacts_replace_the_placeholder(self):
+        with open(os.path.join(self.docs, "contatti.md"), "w", encoding="utf-8") as f:
+            f.write("# Contatti utili\n\n- Amministratore: Studio Prova — prova@example.org\n")
+        prompt = self.render()
+        self.assertIn("- Amministratore: Studio Prova — prova@example.org", prompt)
+        self.assertNotIn(pi_harness.CONTACTS_PLACEHOLDER, prompt)
+        self.assertNotIn("# Contatti utili", prompt)  # il titolo del file non diventa un'altra sezione
+        # i contatti stanno all'inizio, prima della descrizione di cosa può fare l'assistente
+        self.assertLess(prompt.index("prova@example.org"), prompt.index("# Cosa puoi fare"))
+
+    def test_missing_contacts_do_not_leave_the_placeholder(self):
+        prompt = self.render()
+        self.assertIn(pi_harness.NO_CONTACTS, prompt)
+        self.assertNotIn(pi_harness.CONTACTS_PLACEHOLDER, prompt)
+
+    def test_command_uses_the_rendered_prompt(self):
+        cmd = PiSession("test").build_command()
+        path = cmd[cmd.index("--system-prompt") + 1]
+        self.assertEqual(path, os.path.join(pi_harness.PI_AGENT_DIR, "system.md"))
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn(pi_harness.CONTACTS_PLACEHOLDER, f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

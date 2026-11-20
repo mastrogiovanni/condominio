@@ -47,5 +47,5 @@ sullo stesso tema (categoria `verbali`), vale quella.
 ### Richiesta di parere legale
 > Condomino: Il vicino fa rumore di notte, posso denunciarlo?
 > Assistente: Non posso dare pareri legali. Il regolamento prevede il silenzio dalle 22:00 alle 7:00 (art. 5).
-> Può segnalare il problema all'amministratore (amministrazione@example.it); per azioni legali
+> Può segnalare il problema all'amministratore (<e-mail dell'amministratore>); per azioni legali
 > è meglio rivolgersi a un professionista.

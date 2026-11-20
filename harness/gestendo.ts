@@ -32,7 +32,7 @@ import { McpClient } from "./cedhouse.ts";
 
 export const GESTENDO_TOOLS = ["segnala_guasto", "stato_segnalazioni"];
 /** Uniche tipologie di guasto inviate alla ditta, con la CATEGORIA usata in Gestendo.
- *  Ogni altro problema va all'amministratore (cellulare o e-mail, da contatti.md). */
+ *  Ogni altro problema va all'amministratore (cellulare o e-mail, dai "Contatti del condominio" del prompt). */
 export const TIPOLOGIE = {
   "piccola muratura": "EDILE",
   "idraulica": "IDRAULICO",
@@ -90,7 +90,7 @@ export function validaDati(p: Record<string, any>): Dati {
   };
   if (!TIPOLOGIE_NOMI.includes(d.tipologia)) {
     throw new Error(`Questo problema non rientra nelle segnalazioni alla ditta (${TIPOLOGIE_NOMI.join(", ")}): ` +
-      "indica al condomino di contattare l'amministratore al cellulare o per e-mail, con i recapiti di contatti.md.");
+      "indica al condomino di contattare l'amministratore al cellulare o per e-mail, con i recapiti dei \"Contatti del condominio\".");
   }
   if (d.condominio.length < 3) throw new Error("Manca il condominio (via e numero civico).");
   if (d.descrizione.length < 20) throw new Error("Descrizione troppo breve: scrivi cosa non funziona, dove, da quando e con quali effetti.");
@@ -209,7 +209,7 @@ export default function (pi: ExtensionAPI) {
     description:
       "Segnala alla ditta di manutenzione un guasto nelle parti comuni, SOLO di queste tipologie: " +
       `${TIPOLOGIE_NOMI.join(", ")}. Per ogni altro problema non usarlo: il condomino deve contattare ` +
-      "l'amministratore (cellulare o e-mail, da contatti.md). " +
+      "l'amministratore (cellulare o e-mail, dai \"Contatti del condominio\"). " +
       "Prima chiamata con conferma=false: restituisce il riepilogo da far confermare al condomino. " +
       "Solo dopo il suo sì esplicito, richiamare con conferma=true e GLI STESSI dati.",
     promptSnippet: "Segnala un guasto alla ditta di manutenzione (con riepilogo e conferma del condomino)",

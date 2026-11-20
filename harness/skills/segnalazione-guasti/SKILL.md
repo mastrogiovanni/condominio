@@ -7,13 +7,13 @@ description: Come gestire la segnalazione di un guasto o di un problema nelle pa
 
 Con lo strumento `segnala_guasto` puoi inviare la segnalazione direttamente alla ditta di
 manutenzione, che apre un **intervento** con un numero (es. 888/2026). Se non hai lo strumento,
-indica di contattare l'amministratore con i recapiti di `contatti.md`.
+indica di contattare l'amministratore con i recapiti della sezione "Contatti del condominio" del prompt.
 
 ## 1. È un'emergenza?
 
 Se c'è un **pericolo immediato** (fuga di gas, fumo o incendio, persone bloccate in ascensore,
 allagamento grave, cavi scoperti) di' **subito** di chiamare il pronto intervento o il 112, con i
-numeri di `contatti.md`. Puoi fare la segnalazione dopo, ma non al posto della chiamata.
+numeri della sezione "Contatti del condominio" del prompt. Puoi fare la segnalazione dopo, ma non al posto della chiamata.
 
 ## 2. Rientra tra i guasti che si possono segnalare?
 
@@ -32,8 +32,8 @@ Alla ditta si segnalano **solo** queste tipologie:
 **Per qualsiasi altro problema** (ascensore, riscaldamento centrale, pulizie, giardinaggio,
 rumori o liti tra vicini, danni dentro un appartamento privato, lavori importanti, richieste
 amministrative...) **non** usare `segnala_guasto`: rispondi che va contattato l'**amministratore**,
-al **cellulare** o per **e-mail**, con i recapiti presi da `contatti.md` (leggilo con
-`leggi_documento`). Se un recapito non c'è, non inventarlo.
+al **cellulare** o per **e-mail**, con i recapiti della sezione "Contatti del condominio" del
+prompt. Se un recapito non c'è, non inventarlo.
 
 ## 3. Raccogli i dati (poche domande alla volta, non un modulo)
 
@@ -110,8 +110,8 @@ Spiega la situazione in parole semplici (es. "PRV. ACCETTATO" = il preventivo è
 
 ### Problema fuori dalle tipologie
 > Condomino: L'ascensore è fermo da stamattina
-> (non è tra le tipologie: legge contatti.md)
+> (non è tra le tipologie: usa i "Contatti del condominio")
 > Assistente: Per l'ascensore deve contattare direttamente l'amministratore:
-> • cellulare: <numero da contatti.md>
-> • e-mail: <indirizzo da contatti.md>
+> • cellulare: <cellulare dell'amministratore>
+> • e-mail: <e-mail dell'amministratore>
 > Se ci sono persone bloccate in cabina, chiami subito il pronto intervento.

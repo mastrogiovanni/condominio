@@ -21,7 +21,13 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 HARNESS_DIR = os.path.join(PROJECT_DIR, "harness")
 DOCS_DIR = os.path.abspath(os.getenv("CONDOMINIO_DOCS_DIR", os.path.join(PROJECT_DIR, "documenti")))
 
-
+# Il prompt di sistema (harness/system.md) contiene il segnaposto {{CONTATTI}}, che a ogni
+# avvio di Pi diventa il contenuto di documenti/contatti.md: i recapiti si cambiano lì, senza
+# toccare il prompt né le skill.
+SYSTEM_PROMPT_TEMPLATE = os.path.join(HARNESS_DIR, "system.md")
+CONTACTS_FILE = "contatti.md"
+CONTACTS_PLACEHOLDER = "{{CONTATTI}}"
+NO_CONTACTS = "(Nessun recapito disponibile: se serve contattare l'amministrazione, suggerisci il portale.)"
 
 # --- Configurazione di Pi (tutta da .env) ------------------------------------
 PI_PROVIDER = os.getenv("PI_PROVIDER")
@@ -91,6 +97,30 @@ def ensure_openrouter_zdr(agent_dir: str = PI_AGENT_DIR) -> None:
 
 
 ensure_openrouter_zdr()
+
+
+def contacts_text(docs_dir: str = DOCS_DIR) -> str:
+    """Contenuto di contatti.md senza il titolo "# ...", o NO_CONTACTS se manca o è vuoto."""
+    try:
+        with open(os.path.join(docs_dir, CONTACTS_FILE), encoding="utf-8") as f:
+            lines = f.read().strip().splitlines()
+    except OSError:
+        return NO_CONTACTS
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    return "\n".join(lines).strip() or NO_CONTACTS
+
+
+def render_system_prompt(agent_dir: str = PI_AGENT_DIR, docs_dir: str = DOCS_DIR) -> str:
+    """Scrive in <agent_dir>/system.md il prompt con i contatti attuali e ne restituisce il percorso."""
+    with open(SYSTEM_PROMPT_TEMPLATE, encoding="utf-8") as f:
+        prompt = f.read().replace(CONTACTS_PLACEHOLDER, contacts_text(docs_dir))
+    path = os.path.join(agent_dir, "system.md")
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(prompt)
+    os.replace(tmp, path)
+    return path
 
 # --- Portale CedHouse (server MCP in mcp/, collegato a Pi da harness/cedhouse.ts) ---------
 CEDHOUSE_ENABLED = env_flag("CEDHOUSE_ENABLED") and bool(
@@ -227,7 +257,8 @@ class PiSession:
             "--no-prompt-templates", "--no-themes", "--no-context-files",
             # Niente bash/edit/write/...: solo gli strumenti di sola lettura del condominio
             "--tools", PI_TOOLS,
-            "--system-prompt", os.path.join(HARNESS_DIR, "system.md"),
+            # Prompt con i contatti di documenti/contatti.md (riletto a ogni avvio di Pi)
+            "--system-prompt", render_system_prompt(),
             # Sessione persistente separata per ogni chat; dopo una chiusura si parte da una nuova
             "--session-dir", self.session_dir,
             *([] if self.load_state().get("nuova") else ["--continue"]),
