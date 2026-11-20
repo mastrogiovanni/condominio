@@ -69,7 +69,7 @@ Il corpo della PR, in italiano, ha queste sezioni:
 - **Perché**: il problema o la richiesta di partenza (es. la chat in cui si è visto il bug).
 - **Cosa cambia**: elenco puntato per area/file, con le scelte importanti (es. sicurezza, privacy).
 - **Test**: cosa hai eseguito e con che esito; cosa **non** è stato provato e perché.
-- Se dopo il merge serve un'azione (es. `scripts/bao compose up -d --build core`), scrivila.
+- Se dopo il merge serve un'azione (es. `docker compose up -d --build core`), scrivila.
 - In fondo la riga di attribuzione indicata dal sistema per le pull request.
 
 Non scrivere mai nella PR dati personali veri (nomi di condomini, e-mail, importi delle chat).

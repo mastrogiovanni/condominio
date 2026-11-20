@@ -19,7 +19,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --python 3.12
 # Codice comune a tutti i servizi
-COPY config.py openbao_env.py bus.py security.py ./
+COPY config.py bus.py security.py ./
 
 # --- Core ----------------------------------------------------------------------
 FROM base AS core

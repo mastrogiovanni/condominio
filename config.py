@@ -1,15 +1,10 @@
-"""Impostazioni comuni a tutti i servizi (core e bot): .env, OpenBao, logging, flag booleani."""
+"""Impostazioni comuni a tutti i servizi (core e bot): .env, logging, flag booleani."""
 import logging
 import os
 
 from dotenv import load_dotenv
 
-import openbao_env
-
 load_dotenv()
-# Configurazione e segreti da OpenBao (docs/OPENBAO.md): senza BAO_ADDR non fa nulla.
-# Se OpenBao è configurato ma non risponde il servizio non parte (Docker lo riavvia).
-openbao_env.load(os.path.dirname(os.path.abspath(__file__)))
 
 
 def env_flag(name: str, default: bool = True) -> bool:

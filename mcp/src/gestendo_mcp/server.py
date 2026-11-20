@@ -27,20 +27,17 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from cedhouse_mcp import openbao_env as _openbao
 from . import parsers as P
 from .client import GestendoClient, GestendoError, Where
 
 log = logging.getLogger("gestendo_mcp")
 
 _PKG_ROOT = Path(__file__).resolve().parents[2]  # .../mcp
-# Configurazione: mcp/.env, poi il .env del progetto, poi la cartella corrente; infine OpenBao
-# (docs/OPENBAO.md), che riempie solo le variabili ancora vuote. Le variabili già presenti
-# nell'ambiente hanno la precedenza: nel container il core le passa già pronte e BAO_ADDR non c'è.
+# Credenziali dai file di configurazione: mcp/.env, poi il .env del progetto, poi la cartella corrente.
+# Le variabili già impostate nell'ambiente hanno la precedenza.
 load_dotenv(_PKG_ROOT / ".env")
 load_dotenv(_PKG_ROOT.parent / ".env")
 load_dotenv()
-_openbao.load(_PKG_ROOT.parent)
 
 
 def _flag(name: str, default: bool = False) -> bool:

@@ -18,11 +18,9 @@ Telegram/WhatsApp/web ──► bot_*.py ──► coda ──► core.py + secu
 
 ## Strati
 
-Strato 0, `compose.yaml` e OpenBao ([OPENBAO.md](OPENBAO.md)): ogni bot ha il suo container e,
-con il proprio AppRole, può leggere da OpenBao **solo** i percorsi del proprio canale (token
-Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali CedHouse e
-Gestendo arrivano solo al core; i segreti non compaiono nella configurazione dei container
-(`docker inspect`) e ogni lettura finisce nel registro di audit di OpenBao; il database è raggiungibile solo dal core.
+Strato 0, `compose.yaml`: ogni bot ha il suo container e riceve **solo** le variabili del proprio
+canale (token Telegram, allowlist, codice della chat web). Chiavi del provider LLM, credenziali
+CedHouse e Gestendo e password del database arrivano solo al core; il database è raggiungibile solo dal core.
 Le credenziali IMAP (`email.toml`) arrivano solo al container `email`, come secret in sola
 lettura; il servizio crea bozze e non invia posta. NATS non ha porte pubblicate. Il core non si fida di ciò che arriva dalla coda: messaggi malformati
 o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono scartati.
@@ -110,10 +108,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 ./tests/run.sh   # test deterministici, nessuna chiamata al modello
 ```
 
-## Variabili di configurazione
-
-Stanno in OpenBao, divise per percorso: vedi [OPENBAO.md](OPENBAO.md#percorsi-e-chi-li-legge) e il
-catalogo `openbao/variabili.example.env`. Le variabili impostate in `compose.yaml` hanno la precedenza.
+## Variabili di configurazione (`.env`)
 
 | Variabile | Default | Descrizione |
 |---|---|---|
