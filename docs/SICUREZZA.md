@@ -28,7 +28,7 @@ o con `chat_id` non valido (diventa il nome della cartella di sessione) vengono 
 | # | Dove | Cosa fa | Contro cosa protegge |
 |---|---|---|---|
 | 1 | `security.py` `AccessControl`, `WhatsAppAccess` | Telegram: allowlist opzionale `ALLOWED_USER_IDS` / `ALLOWED_CHAT_IDS`. WhatsApp: `WHATSAPP_ALLOWED_SENDERS`, **vuota = nessuno**; ai non autorizzati non si risponde e il loro testo non viene salvato né registrato nei log | Uso da parte di estranei, costi, risposte ai contatti personali del numero collegato |
-| 1b | `webchat.py` | Chat web: cookie casuale firmato (HMAC, `HttpOnly`, `SameSite=Strict`), codice d'accesso obbligatorio `WEBCHAT_ACCESS_CODE` (5 caratteri A-Z/0-9) con blocco dopo 10 tentativi errati per IP; ogni cookie vede solo la propria conversazione; solo richieste JSON (niente CSRF da form); server separato dall'interfaccia di amministrazione | Lettura delle conversazioni altrui, uso da parte di estranei |
+| 1b | `webchat.py` | Chat web: cookie casuale firmato (HMAC, `HttpOnly`, `SameSite=Strict`), codice d'accesso `WEBCHAT_ACCESS_CODE` (5 caratteri A-Z/0-9; vuoto = chat aperta senza pagina del codice) con blocco dopo 10 tentativi errati per IP; ogni cookie vede solo la propria conversazione; solo richieste JSON (niente CSRF da form); server separato dall'interfaccia di amministrazione | Lettura delle conversazioni altrui, uso da parte di estranei |
 | 2 | `security.py` `RateLimiter` | Max `RATE_LIMIT_MESSAGES` ogni `RATE_LIMIT_WINDOW` s e `RATE_LIMIT_DAILY` al giorno per utente | Abuso, spam, esaurimento del budget API |
 | 3 | `security.py` `sanitize_input` | Lunghezza max (`MAX_MESSAGE_CHARS`), rimozione caratteri invisibili, neutralizzazione di `/…` e `!…` | Istruzioni nascoste, comandi Pi (`/skill:`, template) |
 | 4 | `pi_harness.py` `build_command` | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`, poi carica **solo** `guard.ts`, le skill in `harness/skills` e `harness/system.md` (con i recapiti di `documenti/contatti.md` al posto di `{{CONTATTI}}`); `--tools` con allowlist | Estensioni/skill/AGENTS.md esterni, tool bash/write/edit |
@@ -137,7 +137,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `WEBCHAT_TRUST_PROXY` | `false` (`true` in `compose.yaml`) | Legge l'IP del client da `X-Forwarded-For`: solo dietro un proxy |
 | `PUBLIC_HOST` | — (obbligatoria) | Nome pubblicato da Traefik per la chat web |
 | `ACME_EMAIL` | — (obbligatoria) | E-mail per Let's Encrypt |
-| `WEBCHAT_ACCESS_CODE` | obbligatoria | Codice di 5 caratteri (A-Z, 0-9) chiesto nella pagina di login della chat web; senza un valore valido la chat non si avvia; cambiarlo invalida i cookie emessi |
+| `WEBCHAT_ACCESS_CODE` | (vuoto) | Codice di 5 caratteri (A-Z, 0-9) chiesto nella pagina di login della chat web. Vuoto = nessuna pagina del codice, chat aperta a chiunque la raggiunga (`/api/login` risponde 404); un valore non valido spegne la chat; cambiarlo invalida i cookie emessi |
 | `WEBCHAT_SECRET` | generato in `WEBCHAT_DATA_DIR/secret` | Chiave che firma i cookie della chat web |
 | `RATE_LIMIT_MESSAGES` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_DAILY` | 6 / 60 / 100 | Limiti per utente |
 | `MAX_MESSAGE_CHARS` | 1000 | Lunghezza massima del messaggio |

@@ -11,7 +11,7 @@ spec:
         - name: condominio-web
           port: 80
       # I condomini non hanno le credenziali Basic Auth del cluster: la chat ha già il suo
-      # codice d'accesso (WEBCHAT_ACCESS_CODE) e il cookie firmato.
+      # codice d'accesso (WEBCHAT_ACCESS_CODE, se impostato) e il cookie firmato.
       authPolicy:
         disabled: true
       # /api/events è uno stream Server-Sent Events: niente limite sulla risposta; il ping ogni

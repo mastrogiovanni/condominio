@@ -13,7 +13,7 @@ docker compose -f compose.demo.yaml up -d --build
 - Amministrazione (conversazioni, strumenti usati, costi): <http://127.0.0.1:8098/>
 - Ripartire da zero (cancella le conversazioni): `docker compose -f compose.demo.yaml down -v`
 
-Variabili facoltative: `PI_PROVIDER`, `PI_MODEL`, `DEMO_ACCESS_CODE` (5 caratteri A-Z/0-9),
+Variabili facoltative: `PI_PROVIDER`, `PI_MODEL`, `DEMO_ACCESS_CODE` (5 caratteri A-Z/0-9; `DEMO_ACCESS_CODE=` vuota apre la chat senza codice),
 `DEMO_PORT` (8090), `DEMO_ADMIN_PORT` (8098), `DEMO_BIND` (127.0.0.1; `0.0.0.0` per aprire la chat
 dal telefono sulla stessa rete: il pulsante "Installa" della PWA richiede però HTTPS).
 

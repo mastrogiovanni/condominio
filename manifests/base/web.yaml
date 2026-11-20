@@ -1,5 +1,6 @@
 # Chat web dei condomini (PWA), pubblicata su https://<INGRESS_HOST>/condominio/ (httpproxy.yaml).
-# Senza WEBCHAT_ENABLED=true e un WEBCHAT_ACCESS_CODE valido in .env resta spenta (non pronta).
+# Senza WEBCHAT_ENABLED=true in .env resta spenta (non pronta); con WEBCHAT_ACCESS_CODE vuoto è aperta
+# a chiunque senza pagina del codice, con un codice non valido resta spenta.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

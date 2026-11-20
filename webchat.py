@@ -10,7 +10,8 @@ conversazione e la stessa sessione Pi. Server separato dall'interfaccia di ammin
 
 API (tutte con il cookie):
   GET  /api/session   stato dell'accesso; senza codice d'accesso assegna subito il cookie
-  POST /api/login     {"code": "..."} codice d'accesso (WEBCHAT_ACCESS_CODE, 5 caratteri A-Z/0-9)
+  POST /api/login     {"code": "..."} codice d'accesso (WEBCHAT_ACCESS_CODE, 5 caratteri A-Z/0-9);
+                      esiste solo se il codice è impostato (altrimenti 404: non c'è pagina del codice)
   GET  /api/messages  cronologia della conversazione
   POST /api/messages  {"text": "..."} nuovo messaggio (503 se la coda non è raggiungibile)
   GET  /api/events    Server-Sent Events: nuovi messaggi e indicatore "sta scrivendo"
@@ -293,15 +294,14 @@ class WebChat:
         return response
 
     async def login(self, request: web.Request) -> web.Response:
+        if not self.access_code:
+            raise web.HTTPNotFound()  # chat senza codice: non c'è niente da verificare
         ip = self.client_ip(request)
         if self._login_blocked(ip):
             raise web.HTTPTooManyRequests(text="Troppi tentativi: riprova più tardi")
         body = await self._json_body(request)
         code = body.get("code")
-        if not self.access_code:
-            ok = True
-        else:
-            ok = isinstance(code, str) and hmac.compare_digest(code.strip().upper().encode(), self.access_code.encode())
+        ok = isinstance(code, str) and hmac.compare_digest(code.strip().upper().encode(), self.access_code.encode())
         if not ok:
             self._login_failures[ip].append(time.monotonic())
             log.warning("Codice d'accesso errato dalla chat web (ip=%s)", ip)
