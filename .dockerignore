@@ -17,6 +17,8 @@
 !security.py
 !store.py
 !whatsapp.py
+!whatsapp_cloud.py
+!whatsapp_consent.py
 !dashboard.py
 !webchat.py
 !web
