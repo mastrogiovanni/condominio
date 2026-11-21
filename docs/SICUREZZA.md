@@ -70,6 +70,10 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
   al servizio `core`.
 - **Il volume `whatsapp-auth` equivale all'accesso al numero**: chi lo possiede può leggere e inviare
   messaggi a nome di quel numero.
+  Con la Cloud API (`WHATSAPP_PROVIDER=cloud`) lo stesso vale per `WHATSAPP_ACCESS_TOKEN`; con
+  `WHATSAPP_APP_SECRET` si possono falsificare notifiche al webhook pubblico, che rifiuta quelle non
+  firmate. Il volume contiene anche il registro dei consensi (`whatsapp-consent.json`). Vedi
+  [WHATSAPP.md](WHATSAPP.md).
 - **Le barriere di Pi sono dentro Pi** (`guard.ts`). Con Docker il processo gira in un container senza
   privilegi con `documenti/` in sola lettura, ma condivide il container con il bot; senza Docker gira con
   il tuo utente.
@@ -119,6 +123,8 @@ chiamato con input malevoli: il modello va considerato non fidato.
 | `PI_ENV_PASSTHROUGH` | `OPENROUTER_API_KEY` | Variabili passate a Pi (separate da virgola) |
 | `ALLOWED_USER_IDS` / `ALLOWED_CHAT_IDS` | vuoto = tutti | Allowlist Telegram |
 | `WHATSAPP_ALLOWED_SENDERS` | vuoto = **nessuno** | Numeri WhatsApp autorizzati, separati da virgola; `*` = chiunque |
+| `WHATSAPP_PROVIDER` | `baileys` | `cloud` = WhatsApp Business Cloud API (variabili `WHATSAPP_ACCESS_TOKEN`, `_PHONE_NUMBER_ID`, `_APP_SECRET`, `_VERIFY_TOKEN`: [WHATSAPP.md](WHATSAPP.md)) |
+| `WHATSAPP_OPTIN` | `off` | `notice` informativa al primo contatto, `required` serve ACCETTO; STOP/AVVIA sempre attivi |
 | `WHATSAPP_REPLY_DELAY_MS` | 1500 | Attesa prima di ogni invio su WhatsApp |
 | `WHATSAPP_AUTH_DIR` | `whatsapp-bridge/auth` | Sessione WhatsApp (con Docker: volume `whatsapp-auth`) |
 | `DATABASE_URL` | — | PostgreSQL, **obbligatoria** per il core: è il registro che evita di elaborare due volte un messaggio (impostata da `compose.yaml`) |

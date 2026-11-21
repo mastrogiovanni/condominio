@@ -209,6 +209,8 @@ async def dashboard_status(bus: Bus, store: Store) -> dict:
     return {
         "state": wa.get("state"), "qr": wa.get("qr"), "me": wa.get("me"),
         "allowlist_configured": wa.get("allowlist_configured", True),
+        "provider": wa.get("provider", "baileys"), "error": wa.get("error"),
+        "verified_name": wa.get("verified_name"), "optin": wa.get("optin", "off"),
         "telegram": {"state": tg.get("state"), "username": tg.get("username")},
         "web": {"state": web.get("state")},
         "database": store.pool is not None,

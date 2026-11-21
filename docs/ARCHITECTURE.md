@@ -182,7 +182,16 @@ allowlist receive a "reserved for residents" message (`notify_blocked=true`). Re
 4096-character chunks. `Forbidden`/`BadRequest` errors are permanent: the reply is dropped and the
 receipt carries the error.
 
-### whatsapp (`bot_whatsapp.py`, `whatsapp.py`, `whatsapp-bridge/bridge.js`, target `whatsapp`)
+### whatsapp (`bot_whatsapp.py`, `whatsapp.py`, `whatsapp-bridge/bridge.js`, `whatsapp_cloud.py`, `whatsapp_consent.py`, target `whatsapp`)
+
+`WHATSAPP_PROVIDER` selects the transport. `cloud` (official WhatsApp Business Cloud API,
+`whatsapp_cloud.py`): an aiohttp webhook on `:8082` `/whatsapp/webhook` (published by Traefik on
+`PUBLIC_HOST`; GET verification with `WHATSAPP_VERIFY_TOKEN`, POSTs checked against
+`X-Hub-Signature-256` with `WHATSAPP_APP_SECRET`, 200 only after JetStream acked so Meta retries
+otherwise) and Graph API `POST /<version>/<phone number id>/messages` for replies (service messages
+only, inside the 24h window; permanent errors such as `131047` drop the reply). `baileys` (default)
+is the bridge described below. Both share the allowlist and `whatsapp_consent.py` (`WHATSAPP_OPTIN`
+off/notice/required, STOP/AVVIA, `whatsapp-consent.json` in the data volume). Setup: [WHATSAPP.md](WHATSAPP.md).
 
 | | |
 |---|---|

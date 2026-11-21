@@ -56,6 +56,13 @@
         <div><h2>WhatsApp collegato</h2><p id="me"></p></div>
       </section>
 
+      <section id="cloud" class="state off" hidden>
+        <div class="big">!</div>
+        <div><h2>WhatsApp Business (Cloud API) non pronto</h2>
+          <p id="cloud-error"></p>
+          <p>Controlla le variabili <code>WHATSAPP_*</code> in <code>.env</code> (guida: <code>docs/WHATSAPP.md</code>),
+             poi <code>docker compose up -d whatsapp</code>.</p></div>
+      </section>
       <section id="disabled" class="state off" hidden>
         <div class="big">–</div>
         <div><h2>WhatsApp è spento</h2>
@@ -81,7 +88,7 @@
 const $ = (id) => document.getElementById(id);
 
 function show(id) {
-  for (const s of ['loading', 'pair', 'connected', 'disabled', 'unreachable']) $(s).hidden = s !== id;
+  for (const s of ['loading', 'pair', 'connected', 'cloud', 'disabled', 'unreachable']) $(s).hidden = s !== id;
 }
 
 function renderQr(qr) {
@@ -102,10 +109,15 @@ async function refresh() {
   const s = await res.json();
   window.adminStatus(s);
   if (s.state === 'open') {
-    $('me').textContent = s.me ? `Numero collegato: ${s.me}` : 'Il bot riceve e risponde ai messaggi WhatsApp.';
+    const name = s.verified_name ? ` (${s.verified_name})` : '';
+    const via = s.provider === 'cloud' ? ' · WhatsApp Business Cloud API' : '';
+    $('me').textContent = (s.me ? `Numero collegato: ${s.me}${name}` : 'Il bot riceve e risponde ai messaggi WhatsApp.') + via;
     show('connected');
   } else if (s.state === 'disabled') {
     show('disabled');
+  } else if (s.provider === 'cloud') {
+    $('cloud-error').textContent = s.error || 'Verifica del token e del numero in corso…';
+    show('cloud');
   } else {
     renderQr(s.qr);
     show('pair');

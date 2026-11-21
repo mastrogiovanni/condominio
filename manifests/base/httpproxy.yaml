@@ -7,6 +7,15 @@ metadata:
   name: condominio
 spec:
   routes:
+    # Webhook WhatsApp Business (Cloud API): le richieste di Meta sono firmate con l'App Secret,
+    # niente Basic Auth (Meta non saprebbe autenticarsi)
+    - conditions:
+        - prefix: /whatsapp/webhook
+      services:
+        - name: condominio-whatsapp
+          port: 80
+      authPolicy:
+        disabled: true
     - services:
         - name: condominio-web
           port: 80
