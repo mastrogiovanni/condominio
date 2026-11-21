@@ -2,11 +2,6 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE=(docker compose -f "$ROOT/compose.demo.yaml" --project-directory "$ROOT")
 
-# Vero se la variabile esiste (anche vuota) nell'ambiente o nel file .env
-definita() {
-  [ -n "${!1+x}" ] || grep -qs "^[[:space:]]*\(export[[:space:]]\+\)\?$1=" "$ROOT/.env"
-}
-
 # Valore di una variabile: dall'ambiente, altrimenti dal file .env della cartella del progetto
 # (lo stesso che legge docker compose)
 valore() {
@@ -19,18 +14,9 @@ valore() {
   fi
 }
 
-# Profilo del tunnel: con un token il tunnel del proprio account, altrimenti il quick tunnel
-profilo_tunnel() {
-  if [ -n "$(valore CLOUDFLARE_TUNNEL_TOKEN)" ]; then echo tunnel-named; else echo tunnel; fi
-}
-
-# Indirizzo pubblico della demo; stringa vuota se non (ancora) disponibile
+# Indirizzo pubblico della demo; stringa vuota se non (ancora) disponibile.
+# L'ultimo annunciato da ngrok: dopo un riavvio del container i log contengono anche i vecchi
 url_pubblico() {
-  if [ "$(profilo_tunnel)" = tunnel-named ]; then
-    valore DEMO_PUBLIC_URL
-  else
-    # L'ultimo indirizzo annunciato: dopo un riavvio del container i log contengono anche i vecchi
-    "${COMPOSE[@]}" --profile tunnel logs --no-color tunnel 2>/dev/null \
-      | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | tail -n 1
-  fi
+  "${COMPOSE[@]}" --profile tunnel logs --no-color tunnel 2>/dev/null \
+    | grep 'msg="started tunnel"' | grep -o 'url=https://[^ "]*' | sed 's/^url=//' | tail -n 1
 }

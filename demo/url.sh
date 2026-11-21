@@ -9,7 +9,7 @@ if [ -z "$url" ]; then
   echo "Tunnel non attivo o indirizzo non ancora pronto: avvia con demo/demo.sh start" >&2
   exit 1
 fi
-if [ "$(profilo_tunnel)" = tunnel ] && [ -z "$("${COMPOSE[@]}" --profile tunnel ps -q --status running tunnel)" ]; then
+if [ -z "$("${COMPOSE[@]}" --profile tunnel ps -q --status running tunnel)" ]; then
   echo "Il tunnel è fermo (l'ultimo indirizzo, $url, non funziona più): demo/demo.sh start" >&2
   exit 1
 fi

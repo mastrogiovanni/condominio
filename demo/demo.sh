@@ -1,22 +1,20 @@
 #!/bin/bash
-# Avvio e arresto della demo, pubblicata su internet con un tunnel Cloudflare.
+# Avvio e arresto della demo, pubblicata su internet con un tunnel ngrok.
 #
 #   demo/demo.sh start     costruisce e avvia la demo e il tunnel, poi stampa l'indirizzo pubblico
 #   demo/demo.sh stop      ferma tutto (conversazioni e dati restano)
-#   demo/demo.sh restart   stop + start (con il quick tunnel l'indirizzo cambia)
+#   demo/demo.sh restart   stop + start
 #   demo/demo.sh status    stato dei container e indirizzo pubblico
 #   demo/demo.sh logs [servizio]   log in tempo reale (es. tunnel, web, core)
 #   demo/demo.sh reset     ferma tutto e cancella conversazioni e dati (down -v)
 #
-# Senza CLOUDFLARE_TUNNEL_TOKEN si usa un quick tunnel (https://....trycloudflare.com, nessun
-# account, indirizzo nuovo a ogni avvio). Con CLOUDFLARE_TUNNEL_TOKEN (ambiente o .env) si usa il
-# tunnel del proprio account e DEMO_PUBLIC_URL indica il suo indirizzo fisso.
+# Serve NGROK_AUTHTOKEN (ambiente o .env), da un account ngrok anche gratuito. L'indirizzo è il
+# dominio di sviluppo dell'account (fisso), oppure NGROK_URL se impostato (dominio riservato).
 set -euo pipefail
 source "$(dirname "$0")/_comune.sh"
 
-PROFILO="$(profilo_tunnel)"
-# Tutti i profili, così stop/status/reset trovano il tunnel qualunque sia stato avviato
-TUTTI=(--profile tunnel --profile tunnel-named)
+# Con il profilo, così stop/status/logs/reset trovano anche il tunnel
+TUTTI=(--profile tunnel)
 
 attendi_url() {
   local url=""
@@ -29,31 +27,23 @@ attendi_url() {
 }
 
 stampa_accesso() {
-  local url="$1" codice=DEMO1 porta
-  # Come in compose.demo.yaml: DEMO1 solo se la variabile non esiste, vuota = nessun codice
-  definita DEMO_ACCESS_CODE && codice="$(valore DEMO_ACCESS_CODE)"
+  local url="$1" porta
   porta="$(valore DEMO_ADMIN_PORT)"
   echo
   echo "Chat pubblica:   ${url:-(indirizzo non disponibile: demo/demo.sh logs tunnel)}"
-  if [ -n "$codice" ]; then
-    echo "Codice d'accesso: $codice"
-  else
-    echo "Codice d'accesso: nessuno (DEMO_ACCESS_CODE vuota: la chat è aperta a chiunque abbia l'indirizzo)"
-  fi
+  echo "Accesso:         libero, senza codice (la chat è aperta a chiunque abbia l'indirizzo)"
   echo "Amministrazione: http://127.0.0.1:${porta:-8098}/ (solo da questo computer)"
 }
 
 case "${1:-}" in
   start)
-    if [ "$PROFILO" = tunnel-named ] && [ -z "$(valore DEMO_PUBLIC_URL)" ]; then
-      echo "Attenzione: CLOUDFLARE_TUNNEL_TOKEN è impostato ma DEMO_PUBLIC_URL no: non saprò dire l'indirizzo." >&2
+    if [ -z "$(valore NGROK_AUTHTOKEN)" ]; then
+      echo "Manca NGROK_AUTHTOKEN (ambiente o .env): https://dashboard.ngrok.com/get-started/your-authtoken" >&2
+      exit 1
     fi
-    # Dietro il tunnel l'IP vero del visitatore arriva in X-Forwarded-For
-    DEMO_TRUST_PROXY=true "${COMPOSE[@]}" --profile "$PROFILO" up -d --build --remove-orphans
-    # Se si passa da un tipo di tunnel all'altro, quello vecchio non deve restare acceso
-    if [ "$PROFILO" = tunnel ]; then ALTRO=tunnel-named; else ALTRO=tunnel; fi
-    "${COMPOSE[@]}" --profile "$ALTRO" stop "$ALTRO" >/dev/null 2>&1 || true
-    "${COMPOSE[@]}" --profile "$ALTRO" rm -f "$ALTRO" >/dev/null 2>&1 || true
+    # Dietro ngrok l'IP vero del visitatore arriva in X-Forwarded-For.
+    # --remove-orphans toglie anche i container di servizi non più definiti (es. vecchi tunnel)
+    DEMO_TRUST_PROXY=true "${COMPOSE[@]}" "${TUTTI[@]}" up -d --build --remove-orphans
     echo "Attendo l'indirizzo del tunnel..."
     stampa_accesso "$(attendi_url)"
     ;;
@@ -76,7 +66,7 @@ case "${1:-}" in
     "${COMPOSE[@]}" "${TUTTI[@]}" down -v --remove-orphans
     ;;
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
     ;;
 esac
