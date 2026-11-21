@@ -224,7 +224,7 @@ services:
       - no-new-privileges:true
 
   traefik:
-    image: traefik:v3.3
+    image: traefik:v3.6
     restart: unless-stopped
     ports:
       - "80:80"
