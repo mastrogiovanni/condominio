@@ -13,6 +13,33 @@ docker compose -f compose.demo.yaml up -d --build
 - Amministrazione (conversazioni, strumenti usati, costi): <http://127.0.0.1:8098/>
 - Ripartire da zero (cancella le conversazioni): `docker compose -f compose.demo.yaml down -v`
 
+## Pubblicarla su internet (tunnel Cloudflare)
+
+Per farla provare a qualcuno fuori casa, senza aprire porte del router, la chat si pubblica con un
+[tunnel Cloudflare](https://developers.cloudflare.com/tunnel/). Lo fanno gli script:
+
+```bash
+demo/demo.sh start     # costruisce e avvia demo + tunnel, poi stampa indirizzo e codice d'accesso
+demo/url.sh            # solo l'indirizzo pubblico da condividere (esce con 1 se il tunnel è fermo)
+demo/demo.sh status    # container, indirizzo e codice
+demo/demo.sh logs tunnel
+demo/demo.sh stop      # ferma tutto; reset = ferma e cancella le conversazioni (down -v)
+```
+
+- **Quick tunnel** (predefinito): nessun account, un indirizzo `https://<parole-a-caso>.trycloudflare.com`
+  che **cambia a ogni avvio** del tunnel (quindi anche con `restart`). Il primo accesso può dare
+  errore per qualche secondo, finché il nome non si propaga.
+- **Tunnel del proprio account**, con indirizzo fisso: creare il tunnel nel pannello Cloudflare
+  (Zero Trust → Networks → Tunnels), con nome pubblico che punta a `http://web:8081`, e mettere in
+  `.env` `CLOUDFLARE_TUNNEL_TOKEN=...` e `DEMO_PUBLIC_URL=https://demo.tuodominio.it`.
+
+Esce su internet solo la chat (il servizio `web`), con il codice d'accesso: è l'unica difesa,
+quindi meglio non usare `DEMO_ACCESS_CODE=` vuota con il tunnel. L'amministrazione resta su
+`127.0.0.1`. Ogni messaggio consuma credito del modello. Con il tunnel la chat è in HTTPS, quindi
+il pulsante "Installa" della PWA funziona anche dal telefono. `demo/demo.sh start` imposta
+`DEMO_TRUST_PROXY=true`, così il limite dei tentativi del codice vale per l'IP di ciascun visitatore
+(da `X-Forwarded-For`) e non per il tunnel nel suo insieme.
+
 Variabili facoltative: `PI_PROVIDER`, `PI_MODEL`, `DEMO_ACCESS_CODE` (5 caratteri A-Z/0-9; `DEMO_ACCESS_CODE=` vuota apre la chat senza codice),
 `DEMO_PORT` (8090), `DEMO_ADMIN_PORT` (8098), `DEMO_BIND` (127.0.0.1; `0.0.0.0` per aprire la chat
 dal telefono sulla stessa rete: il pulsante "Installa" della PWA richiede però HTTPS).
