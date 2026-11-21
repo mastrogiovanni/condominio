@@ -16,6 +16,14 @@
 #
 # Progetto separato ("condominio-demo"): container e volumi non si mescolano con quelli di compose.yaml.
 # Per ripartire da zero (conversazioni cancellate): docker compose -f compose.demo.yaml down -v
+#
+# Pubblicazione su internet con un tunnel Cloudflare (solo la chat; l'admin resta locale):
+#   demo/demo.sh start      avvia tutto, tunnel compreso, e stampa l'indirizzo pubblico
+#   demo/url.sh             l'indirizzo pubblico della demo
+#   demo/demo.sh stop       ferma tutto
+# Profilo "tunnel": quick tunnel su *.trycloudflare.com, nessun account (l'indirizzo cambia a ogni
+# avvio del tunnel). Profilo "tunnel-named": tunnel del proprio account Cloudflare, con indirizzo
+# fisso, se è impostato CLOUDFLARE_TUNNEL_TOKEN (il nome pubblico va indicato in DEMO_PUBLIC_URL).
 
 name: condominio-demo
 
@@ -99,6 +107,9 @@ services:
       # Solo se DEMO_ACCESS_CODE non esiste vale DEMO1; vuota = nessuna pagina del codice
       WEBCHAT_ACCESS_CODE: ${DEMO_ACCESS_CODE-DEMO1}
       WEBCHAT_WELCOME_FILE: /app/demo/benvenuto.md
+      # Dietro il tunnel l'IP del visitatore è in X-Forwarded-For (lo imposta demo/demo.sh):
+      # serve al limite dei tentativi del codice d'accesso, che altrimenti sarebbe unico per tutti
+      WEBCHAT_TRUST_PROXY: ${DEMO_TRUST_PROXY:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       nats:
@@ -109,6 +120,35 @@ services:
     volumes:
       - ./demo/benvenuto.md:/app/demo/benvenuto.md:ro
       - webchat-data:/data/webchat
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Quick tunnel: https://<nome-casuale>.trycloudflare.com -> chat web (demo/url.sh lo legge dai log)
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.1
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--url", "http://web:8081"]
+    depends_on:
+      - web
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Tunnel con nome del proprio account: il nome pubblico e l'origine (http://web:8081) si
+  # configurano nel pannello di Cloudflare (Zero Trust -> Networks -> Tunnels)
+  tunnel-named:
+    image: cloudflare/cloudflared:2026.11.1
+    profiles: ["tunnel-named"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - web
     cap_drop:
       - ALL
     security_opt:
