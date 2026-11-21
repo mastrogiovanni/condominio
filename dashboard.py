@@ -1,5 +1,5 @@
 """Interfaccia di amministrazione: home con le spiegazioni, collegamento a WhatsApp (QR),
-conversazioni in solo testo, dettaglio delle sessioni Pi, documenti scaricati dal portale (Redis e
+conversazioni in solo testo, conversazioni per condominio e condomino (da cellulare), dettaglio delle sessioni Pi, documenti scaricati dal portale (Redis e
 volume dei file, vedi mcp/src/cedhouse_mcp/documents.py). Pagine in web/, menu comune in admin.js.
 
 Le uniche scritture: cancellare l'identità CedHouse di una chat o la sua trascrizione Pi."""
@@ -24,6 +24,7 @@ ASSETS = {"admin.css": "text/css", "admin.js": "text/javascript"}
 SESSIONS_HTML = os.path.join(WEB_DIR, "sessions.html")
 CONVERSATIONS_HTML = os.path.join(WEB_DIR, "conversations.html")
 DOCUMENTS_HTML = os.path.join(WEB_DIR, "documents.html")
+CONDOMINI_HTML = os.path.join(WEB_DIR, "condomini.html")  # conversazioni per identità, da cellulare
 IDENTITY_FILE = "identita-portale.json"  # scritto da harness/cedhouse.ts
 CONVERSATION_STATE_FILE = "conversazione.json"  # scritto da pi_harness.PiSession (chiusure)
 CHAT_PREFIX = "chat-"  # cartelle create da pi_harness.PiSession
@@ -216,6 +217,103 @@ def clear_messages(sessions_dir: str, chat: str) -> int | None:
             os.remove(full)
             removed += 1
     return removed
+
+
+# --- Conversazioni per identità (pagina Condomini) ------------------------------------------
+
+def _channel(chat: str) -> str:
+    """Canale di una chat dal nome della cartella (stessa regola di conversations.html)."""
+    chat_id = chat[len(CHAT_PREFIX):] if chat.startswith(CHAT_PREFIX) else chat
+    if chat_id.startswith("wa-"):
+        return "WhatsApp"
+    if chat_id.startswith("web-"):
+        return "Chat web"
+    if re.fullmatch(r"-?\d+", chat_id):
+        return "Telegram"
+    return ""
+
+
+def _transcripts(chat_path: str) -> list[tuple[str, list[dict]]]:
+    """(nome, voci) di ogni trascrizione Pi della chat, dalla più vecchia alla più recente."""
+    out = []
+    for name in os.listdir(chat_path):
+        path = os.path.join(chat_path, name)
+        if not _FILE_RE.match(name) or not os.path.isfile(path) or os.path.islink(path):
+            continue
+        try:
+            out.append((name, _read_jsonl(path)))
+        except OSError as exc:
+            log.warning("Sessione illeggibile %s: %s", path, exc)
+    out.sort(key=lambda t: summarize_session(t[1])["started"] or "")
+    return out
+
+
+def _person_key(identity: dict | None, chat: str) -> str:
+    """Una persona identificata è condominio + nome (anche da più chat); le altre sono la chat."""
+    if identity and identity.get("soggetto") and identity.get("condominio"):
+        return "id:" + " ".join(identity["condominio"].split()).casefold() + "|" + \
+            " ".join(identity["soggetto"].split()).casefold()
+    return "chat:" + chat
+
+
+def list_people(sessions_dir: str) -> list[dict]:
+    """Le chat raggruppate per condomino identificato (identita-portale.json), più recenti prima.
+
+    Le chat senza identità sono una voce ciascuna, con `soggetto` e `condominio` a None. Tutte le
+    trascrizioni di una chat valgono per la sua identità attuale (anche quelle di prima)."""
+    people: dict[str, dict] = {}
+    if not os.path.isdir(sessions_dir):
+        return []
+    for chat in os.listdir(sessions_dir):
+        chat_path = os.path.join(sessions_dir, chat)
+        if not _DIR_RE.match(chat) or chat in (".", "..") or not os.path.isdir(chat_path) \
+                or os.path.islink(chat_path):
+            continue
+        transcripts = _transcripts(chat_path)
+        if not transcripts:
+            continue
+        identity = read_identity(sessions_dir, chat)
+        if identity and identity.get("invalid"):
+            identity = None
+        updated, user_messages, last = None, 0, None
+        for _name, entries in transcripts:
+            s = summarize_session(entries)
+            user_messages += s["user_messages"]
+            if s["updated"] and (updated is None or s["updated"] > updated):
+                updated = s["updated"]
+            msgs = conversation(entries)
+            if msgs and (last is None or (msgs[-1]["timestamp"] or "") >= (last["timestamp"] or "")):
+                last = msgs[-1]
+        key = _person_key(identity, chat)
+        p = people.setdefault(key, {
+            "key": key, "soggetto": (identity or {}).get("soggetto"),
+            "condominio": (identity or {}).get("condominio"), "identificato": (identity or {}).get("data"),
+            "chats": [], "conversazioni": 0, "messaggi": 0, "updated": None, "ultimo": None})
+        p["chats"].append({"chat": chat, "canale": _channel(chat), "updated": updated})
+        p["conversazioni"] += len(transcripts)
+        p["messaggi"] += user_messages
+        if updated and (p["updated"] is None or updated > p["updated"]):
+            p["updated"] = updated
+        if last and (p["ultimo"] is None or (last["timestamp"] or "") >= (p["ultimo"]["timestamp"] or "")):
+            p["ultimo"] = {"role": last["role"], "text": last["text"][:200], "timestamp": last["timestamp"],
+                           **({"error": True} if last.get("error") else {})}
+    for p in people.values():
+        p["chats"].sort(key=lambda c: c["updated"] or "", reverse=True)
+    return sorted(people.values(), key=lambda p: p["updated"] or "", reverse=True)
+
+
+def chat_conversations(sessions_dir: str, chat: str) -> list[dict] | None:
+    """Tutte le conversazioni di una chat, in ordine, con i soli messaggi scambiati; None se non c'è."""
+    if not _DIR_RE.match(chat) or chat in (".", ".."):
+        return None
+    path = os.path.join(sessions_dir, chat)
+    if not os.path.isdir(path) or os.path.islink(path):
+        return None
+    closures = _closures(path)
+    return [{"file": name, "chat": chat, "canale": _channel(chat),
+             "started": summarize_session(entries)["started"], "chiusura": closures.get(name),
+             "messages": conversation(entries)}
+            for name, entries in _transcripts(path)]
 
 
 # --- Documenti scaricati (scritti dal server MCP, qui solo letti) -----------------------------
@@ -417,6 +515,19 @@ def build_app(get_status, sessions_dir: str | None = None, pool=None,
             raise web.HTTPNotFound()
         return _json({"messages": conversation(entries)})
 
+    async def people_api(_request):
+        if not sessions_dir:
+            return _json([])
+        return _json(await asyncio.to_thread(list_people, sessions_dir))
+
+    async def chat_conversation_api(request):
+        if not sessions_dir:
+            raise web.HTTPNotFound()
+        convs = await asyncio.to_thread(chat_conversations, sessions_dir, request.match_info["chat"])
+        if convs is None:
+            raise web.HTTPNotFound()
+        return _json({"conversazioni": convs})
+
     async def _clear(request, action, what):
         if not _same_origin(request):
             raise web.HTTPForbidden(text="richiesta da un'altra origine")
@@ -501,6 +612,9 @@ def build_app(get_status, sessions_dir: str | None = None, pool=None,
     app.router.add_get("/api/sessions/{chat}/{file}", session)
     app.router.add_get("/conversazioni", conversations_page)
     app.router.add_get("/api/conversations/{chat}/{file}", conversation_api)
+    app.router.add_get("/condomini", page(CONDOMINI_HTML))
+    app.router.add_get("/api/people", people_api)
+    app.router.add_get("/api/chats/{chat}/conversation", chat_conversation_api)
     app.router.add_delete("/api/chats/{chat}/identity", delete_identity)
     app.router.add_delete("/api/chats/{chat}/messages", delete_messages)
     app.router.add_get("/documenti", page(DOCUMENTS_HTML))

@@ -107,6 +107,89 @@ class ConversationTest(unittest.TestCase):
             self.assertNotIn(hidden, dump)
 
 
+def _msg(ts, role, text):
+    return {"type": "message", "timestamp": ts,
+            "message": {"role": role, "stopReason": "stop", "content": [{"type": "text", "text": text}]}}
+
+
+class PeopleTest(unittest.IsolatedAsyncioTestCase):
+    """Pagina Condomini: chat raggruppate per identità CedHouse, conversazioni in ordine."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+        def chat(name, transcripts, identity=None, closures=None):
+            path = os.path.join(self.dir, name)
+            os.makedirs(path)
+            for file, entries in transcripts.items():
+                with open(os.path.join(path, file), "w") as f:
+                    f.write("\n".join(json.dumps(e) for e in entries) + "\n")
+            if identity is not None:
+                with open(os.path.join(path, "identita-portale.json"), "w") as f:
+                    f.write(identity if isinstance(identity, str) else json.dumps(identity))
+            if closures:
+                with open(os.path.join(path, "conversazione.json"), "w") as f:
+                    json.dump({"chiusure": closures}, f)
+
+        rossi = {"soggetto": "ROSSI MARIO", "condominio": "Anemoni 18", "tentativi": 0, "data": "2026-11-01"}
+        # Stessa persona da Telegram e WhatsApp (spazi e maiuscole diversi): una sola voce
+        chat("chat-123", {"vecchia.jsonl": [_msg("2026-11-01T09:00:00Z", "user", "Prima"),
+                                            _msg("2026-11-01T09:00:05Z", "assistant", "Risposta 1")],
+                          "nuova.jsonl": [_msg("2026-11-03T09:00:00Z", "user", "Seconda")]},
+             rossi, [{"trascrizione": "vecchia.jsonl", "motivo": "inattività", "data": "2026-11-02"}])
+        chat("chat-wa-39333", {"a.jsonl": [_msg("2026-11-02T09:00:00Z", "user", "Da WhatsApp"),
+                                           _msg("2026-11-02T09:00:05Z", "assistant", "**Ok**")]},
+             {**rossi, "soggetto": "Rossi  Mario", "condominio": "anemoni 18"})
+        chat("chat-web-abc", {"a.jsonl": [_msg("2026-11-04T09:00:00Z", "user", "Chi sono?")]})
+        chat("chat-web-bad", {"a.jsonl": [_msg("2026-10-01T09:00:00Z", "user", "Rotto")]}, "{non json")
+        chat("chat-web-vuota", {}, rossi)  # nessuna trascrizione: non compare
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_grouped_by_identity(self):
+        people = dashboard.list_people(self.dir)
+        self.assertEqual([p["key"] for p in people],
+                         ["chat:chat-web-abc", "id:anemoni 18|rossi mario", "chat:chat-web-bad"])
+        rossi = people[1]
+        self.assertEqual([c["chat"] for c in rossi["chats"]], ["chat-123", "chat-wa-39333"])
+        self.assertEqual([c["canale"] for c in rossi["chats"]], ["Telegram", "WhatsApp"])
+        self.assertEqual((rossi["conversazioni"], rossi["messaggi"]), (3, 3))
+        self.assertEqual(rossi["ultimo"]["text"], "Seconda")
+        self.assertEqual(rossi["updated"], "2026-11-03T09:00:00Z")
+        anon = people[0]
+        self.assertIsNone(anon["soggetto"])
+        self.assertEqual(anon["chats"][0]["canale"], "Chat web")
+        self.assertIsNone(people[2]["condominio"])  # identità illeggibile = non identificato
+
+    def test_chat_conversations_in_order_with_closures(self):
+        convs = dashboard.chat_conversations(self.dir, "chat-123")
+        self.assertEqual([c["file"] for c in convs], ["vecchia.jsonl", "nuova.jsonl"])
+        self.assertEqual(convs[0]["chiusura"]["motivo"], "inattività")
+        self.assertIsNone(convs[1]["chiusura"])
+        self.assertEqual([m["text"] for m in convs[0]["messages"]], ["Prima", "Risposta 1"])
+        for bad in ("..", ".", "chat-assente", "chat-123/../chat-123"):
+            self.assertIsNone(dashboard.chat_conversations(self.dir, bad), bad)
+
+    async def test_http(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        client = TestClient(TestServer(dashboard.build_app(lambda: {}, self.dir)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        self.assertEqual((await client.get("/condomini")).status, 200)
+        people = await (await client.get("/api/people")).json()
+        self.assertEqual(len(people), 3)
+        self.assertNotIn("tentativi", json.dumps(people))
+        r = await client.get("/api/chats/chat-wa-39333/conversation")
+        self.assertEqual((await r.json())["conversazioni"][0]["messages"][1]["text"], "**Ok**")
+        self.assertEqual((await client.get("/api/chats/chat-assente/conversation")).status, 404)
+        empty = TestClient(TestServer(dashboard.build_app(lambda: {})))
+        await empty.start_server()
+        self.addAsyncCleanup(empty.close)
+        self.assertEqual(await (await empty.get("/api/people")).json(), [])
+
+
 class FakePool:
     def __init__(self):
         self.calls = []

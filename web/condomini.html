@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#008069" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202c33" media="(prefers-color-scheme: dark)">
+<title>Condomini · Assistente del Condominio</title>
+<style>
+  /* Stessi colori della chat web (webchat/style.css): l'amministratore vede le chat come il condomino */
+  :root {
+    --bar: #008069; --bar-text: #ffffff; --bar-sub: #d9fdd3;
+    --bg: #efeae2; --dots: rgba(0, 0, 0, 0.035); --list: #ffffff; --line: #e9edef;
+    --in: #ffffff; --out: #d9fdd3; --text: #111b21; --meta: #667781;
+    --notice: #ffeecd; --notice-text: #54656f; --day: #ffffff; --field: #f0f2f5;
+    --accent: #00a884; --link: #027eb5; --err: #ea0038; --chip: #e7fce3; --chip-text: #008069;
+    --shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13); --code: rgba(0, 0, 0, 0.05);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bar: #202c33; --bar-text: #e9edef; --bar-sub: #8696a0;
+      --bg: #0b141a; --dots: rgba(255, 255, 255, 0.025); --list: #111b21; --line: #222d34;
+      --in: #202c33; --out: #005c4b; --text: #e9edef; --meta: #8696a0;
+      --notice: #182229; --notice-text: #ffd279; --day: #182229; --field: #202c33;
+      --link: #53bdeb; --err: #f15c6d; --chip: #0a332c; --chip-text: #00a884; --code: rgba(255, 255, 255, 0.08);
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+         color: var(--text); background: var(--list); -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  a { color: var(--link); }
+
+  .view { position: fixed; inset: 0; display: flex; flex-direction: column; max-width: 900px; margin: 0 auto;
+          height: 100dvh; background: var(--list); }
+  .bar { display: flex; align-items: center; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+         background: var(--bar); color: var(--bar-text); flex: none; min-height: 60px; }
+  .bar .title { flex: 1; min-width: 0; }
+  .bar h1 { font-size: 17px; font-weight: 500; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar p { font-size: 13px; margin: 0; color: var(--bar-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar a.icon { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; color: inherit; }
+  .bar a.icon:active { background: rgba(255, 255, 255, 0.15); }
+  .bar svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .bar .avatar { width: 40px; height: 40px; font-size: 15px; }
+
+  .tabs { display: flex; background: var(--bar); flex: none; }
+  .tabs a { flex: 1; text-align: center; padding: 10px 0 9px; color: var(--bar-sub); text-decoration: none; font-weight: 500;
+            font-size: 14.5px; border-bottom: 3px solid transparent; }
+  .tabs a[aria-current="page"] { color: var(--bar-text); border-bottom-color: var(--bar-text); }
+  @media (prefers-color-scheme: dark) { .tabs a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); } }
+
+  .search { padding: 8px 12px; flex: none; border-bottom: 1px solid var(--line); }
+  .search input { width: 100%; padding: 9px 14px; border: 0; border-radius: 20px; background: var(--field); color: var(--text);
+                  font: inherit; outline: none; }
+  .search input::placeholder { color: var(--meta); }
+
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom); }
+  .item { display: flex; gap: 12px; align-items: center; padding: 10px 14px 0; color: inherit; text-decoration: none; }
+  .item:active { background: var(--field); }
+  .item .body { flex: 1; min-width: 0; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .item .avatar { margin-bottom: 10px; }
+  .item .row { display: flex; gap: 8px; align-items: baseline; }
+  .item .name { flex: 1; min-width: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .time { flex: none; font-size: 12px; color: var(--meta); }
+  .item .sub, .item .snip { font-size: 14px; color: var(--meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .sub { font-size: 13px; }
+  .item .snip.err { color: var(--err); font-style: italic; }
+  .item.anon .name { color: var(--meta); font-style: italic; }
+  .badge { flex: none; min-width: 22px; padding: 1px 7px; border-radius: 11px; background: var(--chip); color: var(--chip-text);
+           font-size: 12px; font-weight: 600; text-align: center; }
+  .avatar { flex: none; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center;
+            color: #fff; font-weight: 600; font-size: 17px; text-transform: uppercase; }
+  .avatar svg { width: 26px; height: 26px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .empty { color: var(--meta); text-align: center; padding: 48px 24px; font-size: 14px; }
+  .section { padding: 14px 14px 4px; font-size: 13px; color: var(--chip-text); font-weight: 600; }
+
+  /* --- Chat --- */
+  .chat { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 4% 16px;
+          padding-bottom: calc(16px + env(safe-area-inset-bottom));
+          background-color: var(--bg); background-image: radial-gradient(var(--dots) 1.2px, transparent 1.2px);
+          background-size: 18px 18px; }
+  .notice { max-width: 480px; margin: 14px auto 8px; padding: 6px 12px; border-radius: 8px; background: var(--notice);
+            color: var(--notice-text); font-size: 12.5px; text-align: center; box-shadow: var(--shadow); }
+  .day { width: fit-content; margin: 12px auto 8px; padding: 5px 12px; border-radius: 8px; background: var(--day);
+         color: var(--meta); font-size: 12.5px; box-shadow: var(--shadow); }
+  .msg { position: relative; display: flow-root; width: fit-content; max-width: min(85%, 560px); margin: 2px 0;
+         padding: 6px 8px 8px 9px; border-radius: 8px; box-shadow: var(--shadow); overflow-wrap: anywhere; }
+  .msg.in { background: var(--in); }
+  .msg.out { background: var(--out); margin-left: auto; }
+  .msg.first { margin-top: 10px; }
+  .msg.in.first { border-top-left-radius: 0; }
+  .msg.out.first { border-top-right-radius: 0; }
+  .msg.first::before { content: ""; position: absolute; top: 0; width: 8px; height: 13px; }
+  .msg.in.first::before { left: -8px; background: var(--in); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+  .msg.out.first::before { right: -8px; background: var(--out); clip-path: polygon(0 0, 100% 0, 0 100%); }
+  .msg.error .text { color: var(--err); font-style: italic; }
+  .msg .meta { float: right; margin: 6px 0 -4px 10px; font-size: 11px; color: var(--meta); white-space: nowrap; user-select: none; }
+
+  /* Markdown delle risposte (renderMarkdown in admin.js) */
+  .text > :first-child { margin-top: 0; }
+  .text > :last-child { margin-bottom: 0; }
+  .text p { margin: 0 0 .45em; }
+  .text p.h { font-weight: 650; }
+  .text ul, .text ol { margin: .2em 0 .45em; padding-left: 1.3em; }
+  .text blockquote { margin: 0 0 .45em; padding-left: 8px; border-left: 3px solid var(--meta); color: var(--meta); }
+  .text hr { border: 0; border-top: 1px solid var(--line); margin: .5em 0; }
+  .text code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; background: var(--code); border-radius: 3px; padding: 0 3px; }
+  .text pre { margin: 0 0 .45em; padding: 6px 8px; background: var(--code); border-radius: 6px; white-space: pre-wrap;
+              font: 12.5px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  .text .table { overflow-x: auto; margin: 0 0 .45em; }
+  .text table { border-collapse: collapse; font-size: .92em; }
+  .text th, .text td { border: 1px solid var(--line); padding: 2px 6px; text-align: left; vertical-align: top; }
+
+  @media (min-width: 901px) { body { background: var(--bg); } .view { box-shadow: 0 0 0 1px var(--line); } }
+</style>
+</head>
+<body data-page="condomini">
+
+<!-- Elenchi: per condominio / per condomino -->
+<section class="view" id="v-home">
+  <header class="bar">
+    <div class="title"><h1>Conversazioni</h1><p id="home-sub">per condominio e condomino</p></div>
+    <a class="icon" href="./" title="Pannello di amministrazione" aria-label="Pannello di amministrazione">
+      <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg></a>
+  </header>
+  <nav class="tabs" aria-label="Elenco">
+    <a href="#" id="tab-c">Condomini</a>
+    <a href="#persone" id="tab-p">Condòmini</a>
+  </nav>
+  <div class="search"><input id="q-home" type="search" placeholder="Cerca…" autocomplete="off" enterkeyhint="search"></div>
+  <div class="scroll" id="list-c"></div>
+  <div class="scroll" id="list-p" hidden></div>
+</section>
+
+<!-- Condòmini di un condominio -->
+<section class="view" id="v-building" hidden>
+  <header class="bar">
+    <a class="icon" href="#" aria-label="Indietro" data-back>
+      <svg viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></a>
+    <div class="title"><h1 id="b-title"></h1><p id="b-sub"></p></div>
+  </header>
+  <div class="search"><input id="q-building" type="search" placeholder="Cerca un condomino…" autocomplete="off" enterkeyhint="search"></div>
+  <div class="scroll" id="list-b"></div>
+</section>
+
+<!-- Conversazioni di un condomino -->
+<section class="view" id="v-chat" hidden>
+  <header class="bar">
+    <a class="icon" href="#persone" aria-label="Indietro" data-back id="chat-back">
+      <svg viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></a>
+    <span class="avatar" id="c-avatar"></span>
+    <div class="title"><h1 id="c-title"></h1><p id="c-sub"></p></div>
+  </header>
+  <div class="chat" id="chat"></div>
+</section>
+
+<script src="admin.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+// Mai innerHTML: nomi e messaggi arrivano dai condomini e dal modello
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const ANON = '\u0000';  // condominio delle chat senza identità
+
+const timeFmt = new Intl.DateTimeFormat('it-IT', { timeStyle: 'short' });
+const weekdayFmt = new Intl.DateTimeFormat('it-IT', { weekday: 'long' });
+const shortFmt = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' });
+const dayFmt = new Intl.DateTimeFormat('it-IT', { dateStyle: 'full' });
+const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+// Come nell'elenco chat di WhatsApp: ora, "ieri", giorno della settimana o data
+function when(ts) {
+  if (!ts) return '';
+  const d = new Date(ts), days = Math.round((startOfDay(new Date()) - startOfDay(d)) / 864e5);
+  if (days <= 0) return timeFmt.format(d);
+  if (days === 1) return 'ieri';
+  if (days < 7) return weekdayFmt.format(d);
+  return shortFmt.format(d);
+}
+function dayLabel(ts) {
+  const d = new Date(ts), days = Math.round((startOfDay(new Date()) - startOfDay(d)) / 864e5);
+  return days === 0 ? 'Oggi' : days === 1 ? 'Ieri' : dayFmt.format(d);
+}
+
+const COLORS = ['#00a884', '#53bdeb', '#7f66ff', '#ff5caa', '#fa6533', '#ffbc38', '#25d366', '#a5b337', '#06cf9c', '#5e47de'];
+function color(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) >>> 0; return COLORS[h % COLORS.length]; }
+function initials(name) {
+  const w = String(name || '').split(/\s+/).filter((x) => /\p{L}/u.test(x));
+  return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '?').slice(0, 2));
+}
+const svgNs = 'http://www.w3.org/2000/svg';
+function svgIcon(d) {
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  const p = document.createElementNS(svgNs, 'path');
+  p.setAttribute('d', d);
+  svg.append(p);
+  return svg;
+}
+const BUILDING = 'M4 21V6l8-3 8 3v15M2 21h20M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4';
+const PERSON = 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0';
+function avatar(node, p) {
+  node.replaceChildren();
+  node.style.background = p.soggetto ? color(p.key) : '#8696a0';
+  if (p.soggetto) node.textContent = initials(p.soggetto);
+  else node.append(svgIcon(PERSON));
+  return node;
+}
+
+const channels = (p) => [...new Set(p.chats.map((c) => c.canale).filter(Boolean))].join(', ');
+function chatId(chat) { return chat.startsWith('chat-') ? chat.slice(5) : chat; }
+function personName(p) {
+  if (p.soggetto) return p.soggetto;
+  const c = p.chats[0], id = chatId(c.chat);
+  // Telegram: id numerico; WhatsApp: il numero; chat web: solo un pezzo del codice del browser
+  const shown = id.startsWith('wa-') ? '+' + id.slice(3) : id.startsWith('web-') ? id.slice(4, 10) : id;
+  return `Non identificato · ${c.canale ? c.canale + ' ' : ''}${shown}`;
+}
+const buildingKey = (p) => p.condominio ? fold(p.condominio) : ANON;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+let people = [], lastPeople = null;
+
+function buildings() {
+  const map = new Map();
+  for (const p of people) {
+    const k = buildingKey(p);
+    if (!map.has(k)) map.set(k, { key: k, name: p.condominio || 'Senza identità', people: [], updated: null, conv: 0 });
+    const b = map.get(k);
+    b.people.push(p);
+    b.conv += p.conversazioni;
+    if (p.updated && (!b.updated || p.updated > b.updated)) b.updated = p.updated;
+  }
+  // Prima i condomini in ordine alfabetico, in fondo le chat non identificate
+  return [...map.values()].sort((a, b) => (a.key === ANON) - (b.key === ANON) || a.name.localeCompare(b.name, 'it'));
+}
+
+function personItem(p, showBuilding) {
+  const a = el('a', 'item' + (p.soggetto ? '' : ' anon'));
+  a.href = '#p/' + encodeURIComponent(p.key);
+  const body = el('div', 'body');
+  const row = el('div', 'row');
+  row.append(el('span', 'name', personName(p)), el('span', 'time', when(p.updated)));
+  body.append(row);
+  const sub = [showBuilding && p.condominio, channels(p), plural(p.conversazioni, 'conversazione', 'conversazioni')].filter(Boolean);
+  body.append(el('div', 'sub', sub.join(' · ')));
+  const u = p.ultimo;
+  if (u) {
+    const text = u.error ? 'Nessuna risposta (errore)' : plainMarkdown(u.text).replace(/\s+/g, ' ');
+    body.append(el('div', 'snip' + (u.error ? ' err' : ''), (u.role === 'bot' && !u.error ? 'Assistente: ' : '') + text));
+  }
+  a.append(avatar(el('span', 'avatar'), p), body);
+  return a;
+}
+
+function renderBuildings() {
+  const q = fold($('q-home').value);
+  const all = buildings();
+  // Si trova un condominio anche dal nome di uno dei suoi condòmini
+  const shown = all.filter((b) => !q || fold(b.name).includes(q) || b.people.some((p) => fold(p.soggetto).includes(q)));
+  $('list-c').replaceChildren(...shown.map((b) => {
+    const a = el('a', 'item' + (b.key === ANON ? ' anon' : ''));
+    a.href = '#c/' + encodeURIComponent(b.key);
+    const av = el('span', 'avatar');
+    av.style.background = b.key === ANON ? '#8696a0' : color(b.key);
+    av.append(svgIcon(b.key === ANON ? PERSON : BUILDING));
+    const body = el('div', 'body'), row = el('div', 'row');
+    row.append(el('span', 'name', b.name), el('span', 'time', when(b.updated)));
+    body.append(row, el('div', 'sub', `${plural(b.people.length, b.key === ANON ? 'chat' : 'condomino', b.key === ANON ? 'chat' : 'condòmini')} · ` +
+                                       plural(b.conv, 'conversazione', 'conversazioni')));
+    a.append(av, body);
+    return a;
+  }));
+  if (!shown.length) $('list-c').replaceChildren(el('div', 'empty', people.length ? 'Nessun condominio trovato.' : 'Ancora nessuna conversazione.'));
+}
+
+function renderPeople() {
+  const q = fold($('q-home').value);
+  const shown = people.filter((p) => !q || fold([personName(p), p.condominio, ...p.chats.map((c) => chatId(c.chat))].join(' ')).includes(q));
+  // Prima gli identificati (più recenti in cima, come in WhatsApp), poi le chat anonime
+  const named = shown.filter((p) => p.soggetto), anon = shown.filter((p) => !p.soggetto);
+  const nodes = named.map((p) => personItem(p, true));
+  if (anon.length) nodes.push(el('div', 'section', 'Non identificati'), ...anon.map((p) => personItem(p, true)));
+  $('list-p').replaceChildren(...nodes);
+  if (!shown.length) $('list-p').replaceChildren(el('div', 'empty', people.length ? 'Nessun condomino trovato.' : 'Ancora nessuna conversazione.'));
+}
+
+function renderBuilding(key) {
+  const b = buildings().find((x) => x.key === key);
+  $('b-title').textContent = b ? b.name : 'Condominio';
+  $('b-sub').textContent = b ? plural(b.people.length, key === ANON ? 'chat' : 'condomino', key === ANON ? 'chat' : 'condòmini') : '';
+  if (!b) { $('list-b').replaceChildren(el('div', 'empty', 'Nessuna conversazione per questo condominio.')); return; }
+  const q = fold($('q-building').value);
+  const shown = b.people.filter((p) => !q || fold(personName(p)).includes(q))
+    .sort((x, y) => (x.soggetto || '~').localeCompare(y.soggetto || '~', 'it') || (y.updated || '').localeCompare(x.updated || ''));
+  $('list-b').replaceChildren(...shown.map((p) => personItem(p, false)));
+  if (!shown.length) $('list-b').replaceChildren(el('div', 'empty', 'Nessun condomino trovato.'));
+}
+
+// --- Chat di un condomino: tutte le conversazioni di tutte le sue chat, in ordine di tempo ---
+let chatKey = null, lastChat = null;
+
+function renderChat(p, convs) {
+  avatar($('c-avatar'), p);
+  $('c-title').textContent = personName(p);
+  $('c-sub').textContent = [p.condominio, channels(p)].filter(Boolean).join(' · ');
+  const nodes = [];
+  let day = null, prev = null;
+  const multi = new Set(convs.map((c) => c.canale)).size > 1;
+  for (const c of convs) {
+    const start = c.started || (c.messages[0] && c.messages[0].timestamp);
+    nodes.push(el('div', 'notice', `Nuova conversazione${multi && c.canale ? ' su ' + c.canale : ''}` +
+                                   (start ? ` · ${shortFmt.format(new Date(start))} ${timeFmt.format(new Date(start))}` : '')));
+    prev = null;
+    for (const m of c.messages) {
+      const d = m.timestamp ? dayLabel(m.timestamp) : null;
+      if (d && d !== day) { nodes.push(el('div', 'day', d)); day = d; prev = null; }
+      const side = m.role === 'user' ? 'out' : 'in';
+      const box = el('div', `msg ${side}${prev !== side ? ' first' : ''}${m.error ? ' error' : ''}`);
+      box.append(el('span', 'meta', m.timestamp ? timeFmt.format(new Date(m.timestamp)) : ''));
+      const text = el('div', 'text');
+      if (m.error) text.textContent = 'Nessuna risposta: il condomino ha ricevuto il messaggio di errore.';
+      else if (m.role === 'user') { text.style.whiteSpace = 'pre-wrap'; text.textContent = m.text; }
+      else text.append(renderMarkdown(m.text));
+      box.prepend(text);
+      nodes.push(box);
+      prev = side;
+    }
+    if (c.chiusura) nodes.push(el('div', 'notice', `Conversazione chiusa · ${closeLabel(c.chiusura.motivo)}`));
+  }
+  if (!convs.length) nodes.push(el('div', 'empty', 'Nessun messaggio.'));
+  $('chat').replaceChildren(...nodes);
+}
+
+async function refreshChat(force) {
+  const p = people.find((x) => x.key === chatKey);
+  if (!p) {
+    $('c-title').textContent = 'Condomino';
+    $('c-sub').textContent = '';
+    $('chat').replaceChildren(el('div', 'empty', 'Conversazioni non trovate (identità o messaggi cancellati?).'));
+    lastChat = null;
+    return;
+  }
+  const key = chatKey;
+  const parts = await Promise.all(p.chats.map(async (c) => {
+    const res = await fetch(`api/chats/${encodeURIComponent(c.chat)}/conversation`);
+    return res.ok ? (await res.json()).conversazioni : [];
+  }));
+  if (key !== chatKey) return;  // nel frattempo si è aperta un'altra chat
+  const convs = parts.flat().sort((a, b) => (a.started || '').localeCompare(b.started || ''));
+  const body = JSON.stringify([p.soggetto, p.condominio, convs]);
+  if (!force && body === lastChat) return;
+  const box = $('chat');
+  const stick = force || box.scrollTop + box.clientHeight >= box.scrollHeight - 60;
+  lastChat = body;
+  renderChat(p, convs);
+  if (stick) box.scrollTop = box.scrollHeight;  // come WhatsApp: si apre sugli ultimi messaggi
+}
+
+// --- Navigazione con l'hash: #  #persone  #c/<condominio>  #p/<condomino> ---
+let route = { view: 'home', tab: 'c' }, lastList = '#';
+
+function show(id) {
+  for (const v of ['v-home', 'v-building', 'v-chat']) $(v).hidden = v !== id;
+}
+
+function fromHash() {
+  const h = location.hash.slice(1);
+  if (h.startsWith('p/')) {
+    route = { view: 'chat', key: decodeURIComponent(h.slice(2)) };
+    $('chat-back').href = lastList;
+    show('v-chat');
+    if (chatKey !== route.key) { chatKey = route.key; lastChat = null; $('chat').replaceChildren(); }
+    refreshChat(true).catch(() => {});
+    return;
+  }
+  chatKey = null;
+  if (h.startsWith('c/')) {
+    const key = decodeURIComponent(h.slice(2));
+    if (route.view !== 'building' || route.key !== key) { $('q-building').value = ''; $('list-b').scrollTop = 0; }
+    route = { view: 'building', key };
+    lastList = location.hash;
+    show('v-building');
+    renderBuilding(key);
+    return;
+  }
+  route = { view: 'home', tab: h === 'persone' ? 'p' : 'c' };
+  lastList = route.tab === 'p' ? '#persone' : '#';
+  show('v-home');
+  for (const t of ['c', 'p']) {
+    if (route.tab === t) $('tab-' + t).setAttribute('aria-current', 'page');
+    else $('tab-' + t).removeAttribute('aria-current');
+  }
+  $('list-c').hidden = route.tab !== 'c';
+  $('list-p').hidden = route.tab !== 'p';
+  $('q-home').placeholder = route.tab === 'c' ? 'Cerca un condominio o un nome…' : 'Cerca un condomino o un condominio…';
+  renderLists();
+}
+
+function renderLists() {
+  const named = people.filter((p) => p.soggetto).length;
+  const nb = buildings().filter((b) => b.key !== ANON).length;
+  $('home-sub').textContent = people.length ? `${plural(nb, 'condominio', 'condomini')} · ${plural(named, 'condomino identificato', 'condòmini identificati')}` : 'per condominio e condomino';
+  renderBuildings();
+  renderPeople();
+  if (route.view === 'building') renderBuilding(route.key);
+}
+
+// Indietro: se si è arrivati da un elenco di questa pagina si torna nella cronologia (anche lo
+// scorrimento resta dov'era), altrimenti si va all'elenco
+let internal = false;
+for (const a of document.querySelectorAll('[data-back]')) {
+  a.addEventListener('click', (e) => { if (internal) { e.preventDefault(); history.back(); } });
+}
+window.addEventListener('hashchange', () => { internal = true; fromHash(); });
+$('q-home').addEventListener('input', () => { renderBuildings(); renderPeople(); });
+$('q-building').addEventListener('input', () => renderBuilding(route.key));
+
+async function refreshPeople() {
+  const res = await fetch('api/people');
+  if (!res.ok) return;
+  const body = await res.text();
+  if (body === lastPeople) return false;
+  lastPeople = body;
+  people = JSON.parse(body);
+  renderLists();
+  return true;
+}
+
+async function loop() {
+  try {
+    const changed = await refreshPeople();
+    // Un messaggio nuovo cambia anche l'elenco (ora e anteprima): solo allora si rilegge la chat
+    if (route.view === 'chat' && changed) await refreshChat(false);
+  } catch { /* interfaccia non raggiungibile: si riprova */ }
+  setTimeout(loop, 5000);
+}
+refreshPeople().catch(() => {}).then(fromHash).finally(() => setTimeout(loop, 5000));
+</script>
+</body>
+</html>

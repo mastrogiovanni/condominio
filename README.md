@@ -2,7 +2,8 @@
 
 Due bot, uno su Telegram e uno su WhatsApp, e una chat web installabile sul telefono rispondono alle
 domande dei condomini consultando i documenti in `documenti/`, con la stessa logica. Un'interfaccia di amministrazione (solo locale) mostra lo stato dei bot,
-il QR per collegare WhatsApp, le conversazioni e il dettaglio tecnico di ogni risposta.
+il QR per collegare WhatsApp, le conversazioni (anche per condominio e condomino, da cellulare, in
+`/condomini`) e il dettaglio tecnico di ogni risposta.
 
 ## Architettura
 

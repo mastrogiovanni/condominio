@@ -8,6 +8,8 @@
       icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z' },
     { id: 'conversazioni', href: 'conversazioni', label: 'Conversazioni',
       icon: 'M4 5h16v11H8l-4 4zM8 9h8M8 12h5' },
+    { id: 'condomini', href: 'condomini', label: 'Per condomino',
+      icon: 'M4 21V6l8-3 8 3v15M2 21h20M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4' },
     { id: 'sessioni', href: 'sessioni', label: 'Dettaglio sessioni',
       icon: 'M4 6h16M4 12h16M4 18h10M18 16l2 2-2 2' },
     { id: 'documenti', href: 'documenti', label: 'Documenti',
