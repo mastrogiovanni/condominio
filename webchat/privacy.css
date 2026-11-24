@@ -1,0 +1,40 @@
+/* Pagina dell'informativa privacy (stile separato: la CSP non ammette stili in linea) */
+:root {
+  --bg: #ffffff;
+  --text: #111b21;
+  --meta: #667781;
+  --accent: #008069;
+  --link: #027eb5;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b141a;
+    --text: #e9edef;
+    --meta: #8696a0;
+    --accent: #00a884;
+    --link: #53bdeb;
+    color-scheme: dark;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+main {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 2rem 16px 3rem;
+}
+
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 0.25rem; color: var(--accent); }
+h2 { font-size: 1.15rem; margin: 2rem 0 0.5rem; }
+.meta { color: var(--meta); font-size: 0.9rem; margin-top: 0; }
+a { color: var(--link); }
+ul { padding-left: 1.25rem; }
+li { margin: 0.35rem 0; }

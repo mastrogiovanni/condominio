@@ -186,9 +186,9 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
         res = await self.client.get("/")
         self.assertEqual(res.status, 200)
         self.assertIn("default-src 'self'", res.headers["Content-Security-Policy"])
-        for path in ("/manifest.webmanifest", "/sw.js", "/icon-192.png"):
+        for path in ("/manifest.webmanifest", "/sw.js", "/icon-192.png", "/privacy", "/privacy.css"):
             self.assertEqual((await self.client.get(path)).status, 200, path)
-        for path in ("/webchat.py", "/secret", "/index.html", "/%2e%2e/webchat.py", "/api/sessions"):
+        for path in ("/webchat.py", "/secret", "/index.html", "/%2e%2e/webchat.py", "/api/sessions", "/privacy.html"):
             self.assertEqual((await self.client.get(path)).status, 404, path)
 
     async def test_events_stream(self):

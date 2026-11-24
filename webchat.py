@@ -54,6 +54,9 @@ STATIC_FILES = {
     "/icon.svg": ("icon.svg", "image/svg+xml"),
     "/icon-192.png": ("icon-192.png", "image/png"),
     "/icon-512.png": ("icon-512.png", "image/png"),
+    # Informativa privacy (URL richiesto da Meta per pubblicare l'app WhatsApp)
+    "/privacy": ("privacy.html", "text/html"),
+    "/privacy.css": ("privacy.css", "text/css"),
 }
 
 COOKIE_NAME = "condominio_chat"
@@ -381,7 +384,7 @@ class WebChat:
     async def static(self, request: web.Request) -> web.FileResponse:
         name, content_type = STATIC_FILES[request.path[len(self.context_root):]]
         # Il service worker deve essere sempre aggiornato: è lui a gestire la cache dell'app
-        cache = "no-cache" if name in ("index.html", "sw.js", "manifest.webmanifest") else "public, max-age=3600"
+        cache = "no-cache" if name in ("index.html", "privacy.html", "sw.js", "manifest.webmanifest") else "public, max-age=3600"
         return web.FileResponse(os.path.join(STATIC_DIR, name),
                                 headers={"Content-Type": content_type, "Cache-Control": cache})
 

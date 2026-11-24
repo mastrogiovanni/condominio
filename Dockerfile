@@ -8,6 +8,10 @@
 
 FROM node:22-bookworm-slim AS base
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+# Certificati delle CA di sistema: la slim non li ha e aiohttp (Cloud API di Meta su
+# graph.facebook.com) usa il deposito di sistema, a differenza di Node e httpx che hanno il proprio
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_LINK_MODE=copy \
     UV_NO_CACHE=1 \
