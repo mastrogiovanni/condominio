@@ -4,6 +4,7 @@
 #   telegram   bot Python
 #   web        chat web (PWA) Python
 #   email      bozze di e-mail su IMAP (Aruba) + comando draft_email.py
+#   setup      configurazione guidata (scrive .env): compose.setup.yaml, avviata da ./start.sh
 # Tutte partono dalla stessa base (Node + Python con uv): i livelli comuni sono condivisi.
 
 FROM node:22-bookworm-slim AS base
@@ -25,17 +26,21 @@ RUN uv sync --frozen --no-dev --python 3.12
 # Codice comune a tutti i servizi
 COPY config.py bus.py security.py ./
 
-# --- Core ----------------------------------------------------------------------
-FROM base AS core
-# Stessa versione di Pi con cui l'harness è stato provato
-ARG PI_VERSION=1.4.0
-RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
+# --- Server MCP (comuni a core e setup) -----------------------------------------
 # Server MCP del portale CedHouse e di Gestendo: Pi li avvia (harness/cedhouse.ts, harness/gestendo.ts)
-# come /app/mcp/.venv/bin/cedhouse-mcp e /app/mcp/.venv/bin/gestendo-mcp
+# come /app/mcp/.venv/bin/cedhouse-mcp e /app/mcp/.venv/bin/gestendo-mcp; la configurazione guidata
+# usa i loro client per provare le credenziali
+FROM base AS mcp
 COPY mcp/pyproject.toml mcp/uv.lock mcp/README.md mcp/
 RUN cd mcp && uv sync --frozen --no-dev --no-install-project --python 3.12
 COPY mcp/src mcp/src
 RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/python -c "import cedhouse_mcp.server, gestendo_mcp.server"
+
+# --- Core ----------------------------------------------------------------------
+FROM mcp AS core
+# Stessa versione di Pi con cui l'harness è stato provato
+ARG PI_VERSION=1.4.0
+RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
 COPY core.py pi_harness.py store.py dashboard.py draft_email.py ./
 COPY web web
 COPY harness harness
@@ -85,3 +90,16 @@ COPY channel.py mail_drafts.py bot_email.py draft_email.py ./
 ENV EMAIL_CONFIG=/run/secrets/email_config
 USER node
 CMD ["/app/.venv/bin/python", "bot_email.py"]
+
+# --- Configurazione guidata ----------------------------------------------------
+# Scrive .env ed email.toml nella cartella del progetto montata in /config (compose.setup.yaml)
+FROM mcp AS setup
+COPY configurazione.py ./
+COPY web/configurazione.html web/configurazione.css web/configurazione.js web/
+ENV MCP_PYTHON=/app/mcp/.venv/bin/python \
+    CONFIG_DIR=/config \
+    SETUP_PORT=8080 \
+    SETUP_BIND=0.0.0.0
+USER node
+EXPOSE 8080
+CMD ["/app/.venv/bin/python", "configurazione.py"]

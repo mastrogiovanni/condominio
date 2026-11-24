@@ -47,12 +47,35 @@ persistente: se si perdono, non è un problema.
 
 ## Avvio
 
+Servono Docker e il plugin `docker compose`. Tutto si gestisce con quattro script:
+
+| Script | Cosa fa |
+|---|---|
+| `./start.sh` | Senza `.env` (o se in `.env` manca `SETUP_COMPLETED=true`) apre la **configurazione guidata**; altrimenti avvia il sistema |
+| `./stop.sh` | Ferma il sistema e la configurazione guidata (i dati restano nei volumi) |
+| `./restart.sh` | Ferma tutto e riavvia: si usa dopo la configurazione guidata o dopo una modifica a mano di `.env` |
+| `./reconfigure.sh` | Ferma il sistema e riapre la configurazione guidata con i valori attuali |
+
+Al primo avvio:
+
 ```bash
-cp .env.example .env     # se non esiste già; poi compila le chiavi
-docker compose up -d --build
+./start.sh        # apre la configurazione guidata su http://127.0.0.1:8088/
+# nel browser: compila le sezioni, "Prova il collegamento", poi "Termina configurazione"
+./restart.sh      # chiude la configurazione e avvia il sistema
 ```
 
-Per cambiare un valore: modificare `.env`, poi `docker compose up -d <servizio>`.
+La **configurazione guidata** (`configurazione.py`, `web/configurazione.*`, `compose.setup.yaml`) è
+raggiungibile solo da questo computer (da un altro: `ssh -L 8088:127.0.0.1:8088 utente@server`). Copre
+indirizzo pubblico e certificato, modello AI (OpenRouter, Anthropic, OpenAI, Gemini, Mistral), i canali
+(chat web, Telegram, WhatsApp con Cloud API o QR), i connettori (CedHouse, Gestendo, bozze e-mail IMAP) e
+i limiti; per ognuno controlla i valori e, dove possibile, prova le credenziali (token Telegram, numero
+WhatsApp, login a CedHouse, Gestendo e IMAP, chiave del modello). Scrive `.env` (copia precedente in
+`.env.bak`) ed `email.toml`, con permessi 600; le variabili aggiunte a mano a `.env` restano. I segreti già
+salvati non vengono mai rimandati al browser: un campo segreto lasciato vuoto conserva il valore.
+"Termina configurazione" scrive `SETUP_COMPLETED=true`, e da quel momento `./start.sh` avvia il sistema.
+
+`.env` resta un file di testo: si può anche modificare a mano (vedi `.env.example`) e poi `./restart.sh`.
+`docker compose up -d --build` continua a funzionare, ma non guarda `SETUP_COMPLETED`.
 
 **Demo:** `docker compose -f compose.demo.yaml up -d --build` avvia solo la chat web, con documenti e
 guide fittizi e nessun collegamento esterno (serve solo `OPENROUTER_API_KEY`): vedi [`demo/`](demo/README.md).
@@ -224,6 +247,7 @@ le richieste non valide vengono scartate. `--wait` mostra l'esito (`condominio.e
 ## Comandi utili
 
 ```bash
+./start.sh | ./stop.sh | ./restart.sh | ./reconfigure.sh   # vedi "Avvio"
 docker compose logs -f core whatsapp telegram web   # log
 docker compose restart core   # i messaggi in arrivo nel frattempo attendono in coda
 docker compose down           # ferma (dati e code conservati)
@@ -262,6 +286,8 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `security.py` | Accessi, limiti, validazione, filtro dell'output |
 | `store.py` | Archivio dei messaggi su PostgreSQL |
 | `dashboard.py`, `web/` | Interfaccia web di amministrazione (nel core) |
+| `configurazione.py`, `web/configurazione.*`, `compose.setup.yaml` | Configurazione guidata: scrive `.env` ed `email.toml` |
+| `start.sh`, `stop.sh`, `restart.sh`, `reconfigure.sh`, `scripts/lib.sh` | Avvio, arresto e configurazione del sistema |
 | `harness/` | Prompt, skill, guardia di Pi, collegamento al portale (`cedhouse.ts`) e alle segnalazioni guasti (`gestendo.ts`) |
 | `mcp/` | Server MCP del portale CedHouse e del gestionale interventi Gestendo (con il comando `gestendo`) |
 
