@@ -80,7 +80,7 @@ salvati non vengono mai rimandati al browser: un campo segreto lasciato vuoto co
 **Demo:** `docker compose -f compose.demo.yaml up -d --build` avvia solo la chat web, con documenti e
 guide fittizi e nessun collegamento esterno (serve solo `OPENROUTER_API_KEY`): vedi [`demo/`](demo/README.md).
 
-Vengono avviati `nats`, `db`, `redis`, `core`, `telegram`, `whatsapp`, `web` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
+Vengono avviati `nats`, `db`, `redis`, `core`, `telegram`, `whatsapp`, `web`, `interventi` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
 <http://127.0.0.1:8088/whatsapp> e inquadra il QR (**Impostazioni → Dispositivi collegati →
 Collega un dispositivo**). La sessione resta salvata: ai riavvii successivi non serve rifarlo.
 
@@ -201,6 +201,45 @@ segnalare un guasto dalla chat: il bot crea un **intervento reale** sul gestiona
 
 Le segnalazioni della chat sono nel volume `pi-agent`, in `sessions/chat-<id>/segnalazioni-gestendo.json`.
 
+## Gestione interventi per l'amministratore (interventi/)
+
+Il servizio `interventi` è una versione minimale di Gestendo, pensata per l'amministratore di condominio
+(AC) che ha pochi interventi e pochi operai di fiducia. Gira nel suo container, usa lo stesso PostgreSQL
+(schema `interventi`) ed è indipendente dal resto del sistema. Ha due dashboard su due porte (8092 e 8093 non si sovrappongono alla demo, che usa la 8090):
+
+| Da internet (Traefik, HTTPS) | In locale | Chi | Cosa |
+|---|---|---|---|
+| `https://PUBLIC_HOST/interventi/admin/` | `http://127.0.0.1:8092/` (`INTERVENTI_ADMIN_PORT`) | amministratore del sistema | registra gli AC e ne gestisce le credenziali: password provvisoria (generata o scelta), reimpostazione, disattivazione, eliminazione |
+| `https://PUBLIC_HOST/interventi/amministratore/` | `http://127.0.0.1:8093/` (`INTERVENTI_AC_PORT`) | ogni AC, con nome utente e password | i suoi condomini, segnalazioni, operai, manutenzioni e fatture |
+
+L'AC, dopo il primo accesso (deve sostituire la password provvisoria), può:
+
+- **censire i condomini** che gestisce (con referente e note di accesso);
+- tenere la **rubrica degli operai**: idraulico, elettricista, muratore… con telefoni, pulsanti per
+  chiamare e per scrivere su WhatsApp (con il riepilogo dell'intervento già pronto);
+- **registrare una segnalazione** (guasto o riparazione), con numero progressivo per anno (`12/2026`),
+  priorità, categoria, chi l'ha segnalata;
+- seguirla nel **workflow**, ispirato alle situazioni di Gestendo (`mcp/docs/API_GESTENDO.md`):
+
+  ```
+  Aperta → Assegnata → Sopralluogo → (Preventivo) → Intervento programmato → In lavorazione
+         → Chiusa da fatturare → Chiusa fatturata → Pagata        (+ Da ritornare, Annullata)
+  ```
+
+  Ogni passaggio chiede quello che serve: l'operaio per assegnare, data e ora per sopralluogo,
+  programmazione e ritorno, l'esito per chiudere. Tutto resta nella storia, con le note;
+- creare **manutenzioni periodiche** ("ogni mese controllare il filtro dell'acqua"): 3 giorni prima di
+  ogni scadenza si crea da sola la segnalazione, già assegnata se c'è l'operaio;
+- **caricare le fatture** (PDF, foto, XML o P7M della fattura elettronica, fino a 15 MB, salvate nel
+  database). Una fattura collegata a un intervento "chiuso da fatturare" lo porta a "fatturata"; quando
+  tutte le sue fatture sono pagate, l'intervento diventa "pagato".
+
+Ogni AC vede solo i propri dati. Da internet le due dashboard passano da Traefik (HTTPS, cookie
+`Secure` e separati per dashboard); le porte locali sono pubblicate solo su `127.0.0.1` (per la rete
+locale: `INTERVENTI_AC_BIND=0.0.0.0`). **L'amministrazione da internet richiede
+`INTERVENTI_ADMIN_PASSWORD`** (almeno 10 caratteri): senza, la porta locale è aperta senza login, come
+l'interfaccia di amministrazione del core, e chi arriva da Traefik riceve 403. Variabili in `.env.example`.
+
 ## Bozze di e-mail (IMAP Aruba)
 
 Il servizio `email` (`bot_email.py`) preleva le richieste dalla coda `condominio.email.draft` (stream
@@ -289,6 +328,7 @@ I documenti in `documenti/` sono montati in sola lettura: le modifiche valgono s
 | `configurazione.py`, `web/configurazione.*`, `compose.setup.yaml` | Configurazione guidata: scrive `.env` ed `email.toml` |
 | `start.sh`, `stop.sh`, `restart.sh`, `reconfigure.sh`, `scripts/lib.sh` | Avvio, arresto e configurazione del sistema |
 | `harness/` | Prompt, skill, guardia di Pi, collegamento al portale (`cedhouse.ts`) e alle segnalazioni guasti (`gestendo.ts`) |
+| `interventi/` | Gestione interventi per gli AC: dashboard di amministrazione e degli AC, schema `interventi` |
 | `mcp/` | Server MCP del portale CedHouse e del gestionale interventi Gestendo (con il comando `gestendo`) |
 
 Architettura ed endpoint: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Messaggi NATS: [docs/NATS.md](docs/NATS.md).

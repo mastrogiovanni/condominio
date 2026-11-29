@@ -15,3 +15,4 @@ openbao/approle/
 # Generato da config.toml (scripts/kind_config.py)
 .config.mk
 .env.bak
+.env.backup

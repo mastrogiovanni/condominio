@@ -5,6 +5,7 @@
 #   web        chat web (PWA) Python
 #   email      bozze di e-mail su IMAP (Aruba) + comando draft_email.py
 #   setup      configurazione guidata (scrive .env): compose.setup.yaml, avviata da ./start.sh
+#   interventi gestione interventi per gli amministratori di condominio (due dashboard, due porte)
 # Tutte partono dalla stessa base (Node + Python con uv): i livelli comuni sono condivisi.
 
 FROM node:22-bookworm-slim AS base
@@ -103,3 +104,15 @@ ENV MCP_PYTHON=/app/mcp/.venv/bin/python \
 USER node
 EXPOSE 8080
 CMD ["/app/.venv/bin/python", "configurazione.py"]
+
+# --- Gestione interventi -------------------------------------------------------
+# Versione minimale di Gestendo: dashboard di amministrazione (8090) e degli AC (8091), dati nello
+# schema "interventi" dello stesso PostgreSQL (interventi/__init__.py)
+FROM base AS interventi
+COPY interventi interventi
+ENV INTERVENTI_BIND=0.0.0.0 \
+    INTERVENTI_ADMIN_PORT=8090 \
+    INTERVENTI_AC_PORT=8091
+USER node
+EXPOSE 8090 8091
+CMD ["/app/.venv/bin/python", "-m", "interventi"]

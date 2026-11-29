@@ -1,0 +1,21 @@
+# Pubblica le dashboard della gestione interventi con un Traefik GIÀ in esecuzione di un altro progetto
+# (che tiene le porte 80/443), invece del servizio traefik di compose.yaml. Avvia solo db e interventi:
+#
+#   docker compose -f compose.yaml -f compose.traefik-esterno.yaml up -d --build db interventi
+#
+# TRAEFIK_EXTERNAL_NETWORK: rete Docker del Traefik esterno (default gestendo_proxy)
+# TRAEFIK_CERTRESOLVER:     nome del suo resolver Let's Encrypt (default le)
+services:
+  interventi:
+    networks:
+      - default
+      - traefik-esterno
+    labels:
+      - "traefik.docker.network=${TRAEFIK_EXTERNAL_NETWORK:-gestendo_proxy}"
+      - "traefik.http.routers.interventi-admin.tls.certresolver=${TRAEFIK_CERTRESOLVER:-le}"
+      - "traefik.http.routers.interventi-ac.tls.certresolver=${TRAEFIK_CERTRESOLVER:-le}"
+
+networks:
+  traefik-esterno:
+    name: ${TRAEFIK_EXTERNAL_NETWORK:-gestendo_proxy}
+    external: true
