@@ -1,5 +1,5 @@
 # Servizi: nats (coda), db, redis (archivio dei documenti scaricati), core (Pi), un container
-# per bot (telegram, whatsapp, web), traefik.
+# per bot (telegram, whatsapp, web), interventi (gestione interventi degli AC), traefik.
 # Facoltativo, con il profilo "email": email (bozze su IMAP; serve il file email.toml).
 #
 # Configurazione e segreti in .env (vedi .env.example): ogni servizio riceve solo le variabili
@@ -218,6 +218,35 @@ services:
     depends_on:
       nats:
         condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Gestione interventi (versione minimale di Gestendo): condomini, segnalazioni con il loro workflow,
+  # rubrica degli operai, manutenzioni periodiche e fatture. Due dashboard su due porte:
+  #   amministrazione  http://127.0.0.1:${INTERVENTI_ADMIN_PORT:-8092}/  registra gli AC e le credenziali
+  #   AC               http://127.0.0.1:${INTERVENTI_AC_PORT:-8093}/     login dell'amministratore di condominio
+  # Stesso database del sistema, schema "interventi". Nessuna etichetta Traefik: non è su internet.
+  interventi:
+    build:
+      context: .
+      target: interventi
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
+      INTERVENTI_ADMIN_PASSWORD: ${INTERVENTI_ADMIN_PASSWORD:-}
+      INTERVENTI_AC_URL: ${INTERVENTI_AC_URL:-http://127.0.0.1:${INTERVENTI_AC_PORT:-8093}/}
+      INTERVENTI_SECURE_COOKIE: ${INTERVENTI_SECURE_COOKIE:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # Amministrazione: solo da questo computer (da un altro: tunnel SSH). Non cambiare 127.0.0.1.
+      - "127.0.0.1:${INTERVENTI_ADMIN_PORT:-8092}:8090"
+      # Dashboard AC: per aprirla alla rete locale INTERVENTI_AC_BIND=0.0.0.0
+      - "${INTERVENTI_AC_BIND:-127.0.0.1}:${INTERVENTI_AC_PORT:-8093}:8091"
     cap_drop:
       - ALL
     security_opt:
