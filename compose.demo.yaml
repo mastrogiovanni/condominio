@@ -1,7 +1,7 @@
 # Demo del prodotto: solo la chat web, con documenti e guide (skill) fittizi in demo/.
 #
 #   docker compose -f compose.demo.yaml up -d --build
-#   chat:  http://127.0.0.1:8090/   codice d'accesso: DEMO1 (DEMO_ACCESS_CODE; DEMO_ACCESS_CODE= vuoto: senza codice)
+#   chat:  http://127.0.0.1:8090/   accesso libero, senza codice
 #   admin: http://127.0.0.1:8098/   conversazioni e dettaglio delle risposte
 #
 # Nessun collegamento a CedHouse, Gestendo o e-mail; niente Telegram, WhatsApp, Redis e Traefik.
@@ -16,6 +16,14 @@
 #
 # Progetto separato ("condominio-demo"): container e volumi non si mescolano con quelli di compose.yaml.
 # Per ripartire da zero (conversazioni cancellate): docker compose -f compose.demo.yaml down -v
+#
+# Pubblicazione su internet con un tunnel ngrok (solo la chat; l'admin resta locale):
+#   demo/demo.sh start      avvia tutto, tunnel compreso, e stampa l'indirizzo pubblico
+#   demo/url.sh             l'indirizzo pubblico della demo
+#   demo/demo.sh stop       ferma tutto
+# Profilo "tunnel": serve NGROK_AUTHTOKEN (account ngrok, anche gratuito). Senza NGROK_URL ngrok usa
+# il dominio di sviluppo dell'account (es. https://<nome>.ngrok-free.app, fisso); con NGROK_URL
+# un dominio riservato nel pannello di ngrok.
 
 name: condominio-demo
 
@@ -96,9 +104,11 @@ services:
     restart: unless-stopped
     environment:
       NATS_URL: nats://nats:4222
-      # Solo se DEMO_ACCESS_CODE non esiste vale DEMO1; vuota = nessuna pagina del codice
-      WEBCHAT_ACCESS_CODE: ${DEMO_ACCESS_CODE-DEMO1}
+      # Vuoto = nessuna pagina del codice: la chat della demo è aperta a chiunque abbia l'indirizzo
+      WEBCHAT_ACCESS_CODE: ""
       WEBCHAT_WELCOME_FILE: /app/demo/benvenuto.md
+      # Dietro ngrok l'IP del visitatore è in X-Forwarded-For (lo imposta demo/demo.sh)
+      WEBCHAT_TRUST_PROXY: ${DEMO_TRUST_PROXY:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       nats:
@@ -109,6 +119,25 @@ services:
     volumes:
       - ./demo/benvenuto.md:/app/demo/benvenuto.md:ro
       - webchat-data:/data/webchat
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Tunnel ngrok -> chat web; demo/url.sh legge l'indirizzo dai log ("started tunnel ... url=")
+  tunnel:
+    image: ngrok/ngrok:3.39.13-alpine
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    # Forma stringa: senza NGROK_URL l'opzione --url sparisce del tutto
+    command: >-
+      http http://web:8081 --log stdout --log-format logfmt
+      ${NGROK_URL:+--url=${NGROK_URL:-}}
+    environment:
+      # Controllato da demo/demo.sh: qui non si può pretendere, servirebbe anche senza il profilo
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    depends_on:
+      - web
     cap_drop:
       - ALL
     security_opt:

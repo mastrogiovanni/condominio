@@ -78,7 +78,8 @@ salvati non vengono mai rimandati al browser: un campo segreto lasciato vuoto co
 `docker compose up -d --build` continua a funzionare, ma non guarda `SETUP_COMPLETED`.
 
 **Demo:** `docker compose -f compose.demo.yaml up -d --build` avvia solo la chat web, con documenti e
-guide fittizi e nessun collegamento esterno (serve solo `OPENROUTER_API_KEY`): vedi [`demo/`](demo/README.md).
+guide fittizi e nessun collegamento esterno (serve solo `OPENROUTER_API_KEY`); `demo/demo.sh start` la
+pubblica anche su internet con un tunnel ngrok (serve `NGROK_AUTHTOKEN`) e `demo/url.sh` ne dà l'indirizzo: vedi [`demo/`](demo/README.md).
 
 Vengono avviati `nats`, `db`, `redis`, `core`, `telegram`, `whatsapp`, `web`, `interventi` e `traefik`. Il bot Telegram si collega da solo con il token in `BOT_API_KEY`. Per WhatsApp apri
 <http://127.0.0.1:8088/whatsapp> e inquadra il QR (**Impostazioni → Dispositivi collegati →
