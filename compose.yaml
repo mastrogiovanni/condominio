@@ -6,7 +6,9 @@
 # che gli servono.
 #
 # Traefik pubblica su internet SOLO la chat web dei condomini: https://${PUBLIC_HOST}/ (PWA,
-# certificato Let's Encrypt) e il webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook. L'interfaccia di amministrazione resta su http://127.0.0.1:${DASHBOARD_PORT:-8088}/
+# certificato Let's Encrypt), il webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook e le due
+# dashboard della gestione interventi in https://${PUBLIC_HOST}/interventi/admin/ e
+# /interventi/amministratore/. L'interfaccia di amministrazione resta su http://127.0.0.1:${DASHBOARD_PORT:-8088}/
 # (solo da questo computer; da un altro: tunnel SSH, vedi README).
 # Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in
 # .env PUBLIC_HOST e ACME_EMAIL.
@@ -227,7 +229,11 @@ services:
   # rubrica degli operai, manutenzioni periodiche e fatture. Due dashboard su due porte:
   #   amministrazione  http://127.0.0.1:${INTERVENTI_ADMIN_PORT:-8092}/  registra gli AC e le credenziali
   #   AC               http://127.0.0.1:${INTERVENTI_AC_PORT:-8093}/     login dell'amministratore di condominio
-  # Stesso database del sistema, schema "interventi". Nessuna etichetta Traefik: non è su internet.
+  # Da internet, tramite Traefik (HTTPS):
+  #   amministrazione  https://${PUBLIC_HOST}/interventi/admin/          (serve INTERVENTI_ADMIN_PASSWORD,
+  #                                                                       senza la pagina risponde 403)
+  #   AC               https://${PUBLIC_HOST}/interventi/amministratore/
+  # Stesso database del sistema, schema "interventi".
   interventi:
     build:
       context: .
@@ -236,8 +242,9 @@ services:
     environment:
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       INTERVENTI_ADMIN_PASSWORD: ${INTERVENTI_ADMIN_PASSWORD:-}
-      INTERVENTI_AC_URL: ${INTERVENTI_AC_URL:-http://127.0.0.1:${INTERVENTI_AC_PORT:-8093}/}
+      INTERVENTI_AC_URL: ${INTERVENTI_AC_URL:-https://${PUBLIC_HOST}/interventi/amministratore/}
       INTERVENTI_SECURE_COOKIE: ${INTERVENTI_SECURE_COOKIE:-false}
+      INTERVENTI_TRUST_PROXY: "true" # IP del client da X-Forwarded-For, scritto da Traefik
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       db:
@@ -251,6 +258,33 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    labels:
+      - "traefik.enable=true"
+      # /interventi/admin -> /interventi/admin/ (le pagine usano indirizzi relativi), poi via il prefisso:
+      # l'app riceve /, /api/..., /static/... e trova il prefisso in X-Forwarded-Prefix (percorso dei cookie)
+      - "traefik.http.middlewares.interventi-slash.redirectregex.regex=^(https?://[^/]+/interventi/(admin|amministratore))$$"
+      - "traefik.http.middlewares.interventi-slash.redirectregex.replacement=$${1}/"
+      - "traefik.http.middlewares.interventi-slash.redirectregex.permanent=true"
+      - "traefik.http.middlewares.interventi-admin-strip.stripprefix.prefixes=/interventi/admin"
+      - "traefik.http.middlewares.interventi-ac-strip.stripprefix.prefixes=/interventi/amministratore"
+      # Amministrazione (priorità più alta della chat web, che prende tutto l'host)
+      - "traefik.http.routers.interventi-admin.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`) && (Path(`/interventi/admin`) || PathPrefix(`/interventi/admin/`))"
+      - "traefik.http.routers.interventi-admin.priority=100"
+      - "traefik.http.routers.interventi-admin.entrypoints=websecure"
+      - "traefik.http.routers.interventi-admin.tls=true"
+      - "traefik.http.routers.interventi-admin.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.interventi-admin.middlewares=interventi-slash,interventi-admin-strip"
+      - "traefik.http.routers.interventi-admin.service=interventi-admin"
+      - "traefik.http.services.interventi-admin.loadbalancer.server.port=8090"
+      # Dashboard degli AC
+      - "traefik.http.routers.interventi-ac.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`) && (Path(`/interventi/amministratore`) || PathPrefix(`/interventi/amministratore/`))"
+      - "traefik.http.routers.interventi-ac.priority=100"
+      - "traefik.http.routers.interventi-ac.entrypoints=websecure"
+      - "traefik.http.routers.interventi-ac.tls=true"
+      - "traefik.http.routers.interventi-ac.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.interventi-ac.middlewares=interventi-slash,interventi-ac-strip"
+      - "traefik.http.routers.interventi-ac.service=interventi-ac"
+      - "traefik.http.services.interventi-ac.loadbalancer.server.port=8091"
 
   traefik:
     image: traefik:v3.6
@@ -279,6 +313,7 @@ services:
     depends_on:
       - core
       - web
+      - interventi
 
 secrets:
   email_config:

@@ -8,7 +8,9 @@ Variabili d'ambiente:
                                 sono su 127.0.0.1)
   INTERVENTI_ADMIN_PASSWORD     password dell'amministrazione (vuota = nessun login, solo accesso locale)
   INTERVENTI_AC_URL             indirizzo della dashboard AC da mostrare all'admin (per comunicarlo agli AC)
-  INTERVENTI_SECURE_COOKIE      true se le dashboard sono servite in HTTPS (cookie Secure)
+  INTERVENTI_SECURE_COOKIE      true se le dashboard sono servite in HTTPS (cookie Secure; dietro Traefik
+                                lo dice già X-Forwarded-Proto)
+  INTERVENTI_TRUST_PROXY        true dietro Traefik: l'IP del client (limite ai login) da X-Forwarded-For
 """
 import asyncio
 import logging
@@ -45,6 +47,7 @@ async def main():
     admin_port = int(env("INTERVENTI_ADMIN_PORT", "8090"))
     ac_port = int(env("INTERVENTI_AC_PORT", "8091"))
     secure = env("INTERVENTI_SECURE_COOKIE", "false").lower() == "true"
+    trust_proxy = env("INTERVENTI_TRUST_PROXY", "false").lower() == "true"
     admin_password = env("INTERVENTI_ADMIN_PASSWORD", "")
     if admin_password and len(admin_password) < 10:
         raise SystemExit("INTERVENTI_ADMIN_PASSWORD deve avere almeno 10 caratteri")
@@ -53,8 +56,8 @@ async def main():
     runners = []
     for app, port, nome in (
             (admin.make_app(pool, password=admin_password, url_ac=env("INTERVENTI_AC_URL", ""),
-                            secure_cookie=secure), admin_port, "Amministrazione"),
-            (ac.make_app(pool, secure_cookie=secure), ac_port, "Dashboard AC")):
+                            secure_cookie=secure, trust_proxy=trust_proxy), admin_port, "Amministrazione"),
+            (ac.make_app(pool, secure_cookie=secure, trust_proxy=trust_proxy), ac_port, "Dashboard AC")):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, bind, port).start()
@@ -62,7 +65,7 @@ async def main():
         log.info("%s in ascolto su %s:%s", nome, bind, port)
     if not admin_password:
         log.warning("INTERVENTI_ADMIN_PASSWORD vuota: l'amministrazione non chiede la password "
-                    "(lasciare la porta solo su 127.0.0.1)")
+                    "da questo computer e non è raggiungibile da internet")
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

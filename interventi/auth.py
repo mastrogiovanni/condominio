@@ -1,6 +1,7 @@
 """Password, sessioni e protezioni comuni alle due interfacce."""
 import hashlib
 import hmac
+import re
 import secrets
 import string
 import time
@@ -10,7 +11,9 @@ from aiohttp import web
 # scrypt con parametri da OWASP (n=2^14, r=8, p=1): ~16 MB di memoria per verifica
 _N, _R, _P, _DKLEN = 2 ** 14, 8, 1, 32
 PASSWORD_MIN = 10
+# Un cookie per dashboard: sullo stesso host (porte locali o percorsi sotto Traefik) non si sovrascrivono
 SESSION_COOKIE = "gi_sessione"
+ADMIN_COOKIE = "gi_admin"
 SESSION_HOURS = 12
 
 
@@ -88,8 +91,30 @@ class Throttle:
             self.failures.pop(k, None)
 
 
+TRUST_PROXY = web.AppKey("trust_proxy", bool)
+_PREFIX_RE = re.compile(r"^/[A-Za-z0-9/_-]{0,100}$")
+
+
+def via_proxy(request: web.Request) -> bool:
+    """La richiesta è arrivata da internet attraverso Traefik (che aggiunge sempre X-Forwarded-For)."""
+    return "X-Forwarded-For" in request.headers
+
+
 def client_ip(request: web.Request) -> str:
+    # Dietro Traefik tutte le richieste arrivano dall'IP del proxy: l'IP vero è l'ultimo di X-Forwarded-For
+    if request.app.get(TRUST_PROXY):
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        if forwarded:
+            return forwarded
     return request.remote or "?"
+
+
+def cookie_path(request: web.Request) -> str:
+    """Percorso del cookie: il prefisso tolto da Traefik (X-Forwarded-Prefix, es. /interventi/admin)."""
+    prefix = request.headers.get("X-Forwarded-Prefix", "")
+    if not _PREFIX_RE.match(prefix):
+        return "/"
+    return prefix.rstrip("/") + "/"
 
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
@@ -118,10 +143,12 @@ async def security_middleware(request: web.Request, handler):
     return resp
 
 
-def set_session_cookie(resp: web.StreamResponse, token: str, secure: bool):
-    resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="Strict", secure=secure,
-                    max_age=SESSION_HOURS * 3600, path="/")
+def set_session_cookie(resp: web.StreamResponse, request: web.Request, name: str, token: str, secure: bool):
+    # Secure anche quando Traefik dice che il browser è in HTTPS
+    secure = secure or request.headers.get("X-Forwarded-Proto") == "https"
+    resp.set_cookie(name, token, httponly=True, samesite="Strict", secure=secure,
+                    max_age=SESSION_HOURS * 3600, path=cookie_path(request))
 
 
-def clear_session_cookie(resp: web.StreamResponse):
-    resp.del_cookie(SESSION_COOKIE, path="/")
+def clear_session_cookie(resp: web.StreamResponse, request: web.Request, name: str):
+    resp.del_cookie(name, path=cookie_path(request))

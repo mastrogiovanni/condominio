@@ -95,7 +95,7 @@ async def login(request):
             auth.token_hash(token), row["id"], datetime.now(timezone.utc) + timedelta(hours=auth.SESSION_HOURS))
         await conn.execute("UPDATE interventi.amministratori SET ultimo_accesso = now() WHERE id = $1", row["id"])
     resp = ok()
-    auth.set_session_cookie(resp, token, request.app[CONFIG]["secure_cookie"])
+    auth.set_session_cookie(resp, request, auth.SESSION_COOKIE, token, request.app[CONFIG]["secure_cookie"])
     return resp
 
 
@@ -105,7 +105,7 @@ async def logout(request):
         await request.app[POOL].execute("DELETE FROM interventi.sessioni WHERE token_hash = $1",
                                         auth.token_hash(token))
     resp = ok()
-    auth.clear_session_cookie(resp)
+    auth.clear_session_cookie(resp, request, auth.SESSION_COOKIE)
     return resp
 
 
@@ -642,13 +642,14 @@ async def elimina_fattura(request):
     return ok() if not r.endswith(" 0") else errore("fattura inesistente", 404)
 
 
-def make_app(pool, *, secure_cookie: bool = False) -> web.Application:
+def make_app(pool, *, secure_cookie: bool = False, trust_proxy: bool = False) -> web.Application:
     app = web.Application(middlewares=[auth.security_middleware, invalid_middleware, require_ac],
                           client_max_size=MAX_FILE + 1024 * 1024)
     app[POOL] = pool
     app[CONFIG] = {"secure_cookie": secure_cookie}
     app[THROTTLE] = auth.Throttle()
     app[THROTTLE_IP] = auth.Throttle(max_failures=40)
+    app[auth.TRUST_PROXY] = trust_proxy
     r = app.router
     r.add_get("/", page("ac.html"))
     r.add_get("/static/{name}", static)

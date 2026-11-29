@@ -17,17 +17,17 @@
   // ---------- Avvio e accesso ----------
   async function start() {
     let s;
-    try { s = await GET("/api/sessione"); } catch (e) { clear(root, h("div.loading", e.message)); return; }
+    try { s = await GET("api/sessione"); } catch (e) { clear(root, h("div.loading", e.message)); return; }
     if (!s.autenticato) return showLogin();
     me = s.ac;
     if (me.cambia_password) return showFirstPassword();
-    try { meta = await GET("/api/meta"); } catch (e) { clear(root, h("div.loading", e.message)); return; }
+    try { meta = await GET("api/meta"); } catch (e) { clear(root, h("div.loading", e.message)); return; }
     meta.stati.forEach((x) => (STATI[x.id] = x));
     showApp();
   }
 
   function logo(sub) {
-    return h("a.logo", { href: "#/" }, h("img", { src: "/static/logo.svg", alt: "" }),
+    return h("a.logo", { href: "#/" }, h("img", { src: "static/logo.svg", alt: "" }),
       h("span", "Gestione interventi", h("small", sub)));
   }
 
@@ -44,7 +44,7 @@
     loginShell("Il tuo ", "cantiere", "Segnalazioni, operai, manutenzioni e fatture dei tuoi condomini, in un posto solo.",
       h("form.login-card", { onsubmit: async (e) => {
         e.preventDefault(); btn.disabled = true; err.hidden = true;
-        try { await POST("/api/login", { username: user.value, password: pw.value }); start(); }
+        try { await POST("api/login", { username: user.value, password: pw.value }); start(); }
         catch (x) { err.textContent = x.message; err.hidden = false; }
         finally { btn.disabled = false; }
       } }, err, h("div", h("label.fl", "Nome utente"), user), h("div", h("label.fl", "Password"), pw), btn,
@@ -63,7 +63,7 @@
         e.preventDefault(); err.hidden = true;
         if (n.value !== n2.value) { err.textContent = "Le due password non coincidono"; err.hidden = false; return; }
         btn.disabled = true;
-        try { await POST("/api/password", { attuale: a.value, nuova: n.value }); toast("Password aggiornata"); start(); }
+        try { await POST("api/password", { attuale: a.value, nuova: n.value }); toast("Password aggiornata"); start(); }
         catch (x) { err.textContent = x.message; err.hidden = false; }
         finally { btn.disabled = false; }
       } }, err, h("div", h("label.fl", "Password provvisoria"), a),
@@ -73,7 +73,7 @@
     a.focus();
   }
 
-  async function logout() { try { await POST("/api/logout"); } catch { } me = null; location.hash = ""; showLogin(); }
+  async function logout() { try { await POST("api/logout"); } catch { } me = null; location.hash = ""; showLogin(); }
 
   // ---------- Struttura ----------
   const NAV = [
@@ -111,7 +111,7 @@
   const operaioLabel = (o) => o.mestiere ? `${o.nome} — ${o.mestiere}` : o.nome;
 
   async function loadRefs() {
-    const [condomini, operai] = await Promise.all([GET("/api/condomini"), GET("/api/operai")]);
+    const [condomini, operai] = await Promise.all([GET("api/condomini"), GET("api/operai")]);
     return { condomini, operai };
   }
   const condominioOptions = (list, keep) => list.filter((c) => !c.archiviato || c.id === keep).map((c) => [c.id, c.nome]);
@@ -128,7 +128,7 @@
 
   // ---------- Panoramica ----------
   async function viewHome() {
-    const p = await GET("/api/panoramica");
+    const p = await GET("api/panoramica");
     const c = p.conteggi, sum = (...ks) => ks.reduce((t, k) => t + (c[k] || 0), 0);
     const aperte = sum("aperta", "assegnata", "sopralluogo", "preventivo", "programmata", "in_lavorazione", "da_ritornare");
     const stat = (n, l, href, cls) => h("a.stat", { href, class: cls }, h("div.l", l), h("div.n", n));
@@ -180,7 +180,7 @@
     }
     formModal({ title: "Nuova segnalazione", subtitle: "Un guasto o una riparazione da fare. Con un operaio è già assegnata; con anche la data, programmata.",
       fields: segnalazioneFields(refs), values: preset, label: "Registra",
-      submit: async (v) => { const r = await POST("/api/segnalazioni", v); toast("Segnalazione registrata"); location.hash = `#/segnalazioni/${r.id}`; } });
+      submit: async (v) => { const r = await POST("api/segnalazioni", v); toast("Segnalazione registrata"); location.hash = `#/segnalazioni/${r.id}`; } });
   }
 
   async function viewSegnalazioni() {
@@ -196,7 +196,7 @@
     const search = h("input", { type: "search", placeholder: "Cerca titolo, condominio o numero (12/2026)…", oninput: () => { clearTimeout(t); t = setTimeout(() => { state.q = search.value.trim(); load(); }, 250); } });
     async function load() {
       const p = new URLSearchParams(Object.entries(state).filter(([, v]) => v));
-      const rows = await GET("/api/segnalazioni?" + p);
+      const rows = await GET("api/segnalazioni?" + p);
       clear(list, rows.length ? rows.map((s) => segnalazioneItem(s)) : emptyState("Nessuna segnalazione", "Nessuna segnalazione con questi filtri."));
     }
     clear(main, head("Interventi", "Segnalazioni", "Guasti e riparazioni, dalla segnalazione alla fattura.",
@@ -223,7 +223,7 @@
   }
 
   async function viewDettaglio(id) {
-    const [s, refs] = await Promise.all([GET(`/api/segnalazioni/${id}`), loadRefs()]);
+    const [s, refs] = await Promise.all([GET(`api/segnalazioni/${id}`), loadRefs()]);
     const reload = () => viewDettaglio(id);
     const kv = (label, val) => val ? h("div", h("small", label), h("b", val)) : null;
     const azioni = s.passaggi.map((p) => h("button.btn", {
@@ -240,7 +240,7 @@
           h("button.btn", { onclick: () => modificaSegnalazione(s, refs, reload) }, "Modifica"),
           h("button.btn.btn-ghost.btn-danger", { onclick: async () => {
             if (await confirmDialog("Eliminare la segnalazione?", "Verrà cancellata con la sua storia. Le fatture collegate restano, scollegate.")) {
-              await DEL(`/api/segnalazioni/${s.id}`); toast("Eliminata"); location.hash = "#/segnalazioni";
+              await DEL(`api/segnalazioni/${s.id}`); toast("Eliminata"); location.hash = "#/segnalazioni";
             } } }, "Elimina"))),
       h("div.card", h("div.card-head", h("h3", "Avanzamento"), h("span.muted.small", STATI[s.stato].descrizione)), stepper(s.stato),
         azioni.length ? h("div.transitions", azioni) : h("p.muted.small", "Intervento concluso.")),
@@ -290,20 +290,20 @@
       submit: async (v) => {
         const body = { stato: a, nota: v.nota };
         for (const k of ["operaio_id", "appuntamento", "esito", "preventivo"]) if (k in v) body[k] = v[k];
-        await POST(`/api/segnalazioni/${s.id}/stato`, body); toast(STATI[a].nome); done();
+        await POST(`api/segnalazioni/${s.id}/stato`, body); toast(STATI[a].nome); done();
       } });
   }
 
   function modificaSegnalazione(s, refs, done) {
     formModal({ title: "Modifica segnalazione", subtitle: `Intervento ${numero(s)}. Lo stato si cambia con i pulsanti di avanzamento.`,
       fields: segnalazioneFields(refs, s), values: s,
-      submit: async (v) => { await PUT(`/api/segnalazioni/${s.id}`, v); toast("Salvato"); done(); } });
+      submit: async (v) => { await PUT(`api/segnalazioni/${s.id}`, v); toast("Salvato"); done(); } });
   }
 
   function nota(s, done) {
     formModal({ title: "Aggiungi una nota", subtitle: "Una telefonata, un aggiornamento dell'operaio, un accordo con i condomini.",
       fields: [{ name: "nota", label: "Nota", type: "textarea", required: true, full: true }],
-      submit: async (v) => { await POST(`/api/segnalazioni/${s.id}/note`, v); done(); } });
+      submit: async (v) => { await POST(`api/segnalazioni/${s.id}/note`, v); done(); } });
   }
 
   // ---------- Condomini ----------
@@ -316,9 +316,9 @@
     { name: "archiviato", label: "Archiviato (non più gestito)", type: "checkbox", full: true }];
 
   async function viewCondomini() {
-    const list = await GET("/api/condomini");
+    const list = await GET("api/condomini");
     const edit = (c) => formModal({ title: c ? "Modifica condominio" : "Nuovo condominio", fields: condominioFields, values: c || {},
-      submit: async (v) => { c ? await PUT(`/api/condomini/${c.id}`, v) : await POST("/api/condomini", v); toast("Salvato"); viewCondomini(); } });
+      submit: async (v) => { c ? await PUT(`api/condomini/${c.id}`, v) : await POST("api/condomini", v); toast("Salvato"); viewCondomini(); } });
     clear(main, head("Anagrafica", "Condomini", "I condomini che gestisci.", h("button.btn.btn-primary", { onclick: () => edit() }, "+ Nuovo condominio")),
       h("div.card", list.length ? h("div.list", list.map((c) => h("div.item",
         h("div", h("div.t", c.nome, c.archiviato && h("span.chip.plain", "Archiviato")),
@@ -330,14 +330,14 @@
           h("button.btn.btn-sm", { onclick: () => edit(c) }, "Modifica"),
           h("button.btn.btn-sm.btn-danger", { onclick: async () => {
             if (!await confirmDialog("Eliminare il condominio?", c.nome)) return;
-            try { await DEL(`/api/condomini/${c.id}`); toast("Eliminato"); viewCondomini(); } catch (e) { toast(e.message, true); }
+            try { await DEL(`api/condomini/${c.id}`); toast("Eliminato"); viewCondomini(); } catch (e) { toast(e.message, true); }
           } }, "Elimina")))))
         : emptyState("Nessun condominio", "Inizia registrando i condomini che amministri.", h("button.btn.btn-primary", { onclick: () => edit() }, "+ Nuovo condominio"))));
   }
 
   // ---------- Operai ----------
   async function viewOperai() {
-    const list = await GET("/api/operai");
+    const list = await GET("api/operai");
     const fields = [
       { name: "nome", label: "Nome", required: true, placeholder: "Mario Rossi" },
       { name: "mestiere", label: "Mestiere", type: "select", options: [["", "—"], ...meta.mestieri.map((m) => [m, m])] },
@@ -347,7 +347,7 @@
       { name: "note", label: "Note", type: "textarea", full: true, placeholder: "Orari, reperibilità, tariffe…" },
       { name: "archiviato", label: "Archiviato (non più in rubrica)", type: "checkbox", full: true }];
     const edit = (o) => formModal({ title: o ? "Modifica operaio" : "Nuovo operaio", fields, values: o || {},
-      submit: async (v) => { o ? await PUT(`/api/operai/${o.id}`, v) : await POST("/api/operai", v); toast("Salvato"); viewOperai(); } });
+      submit: async (v) => { o ? await PUT(`api/operai/${o.id}`, v) : await POST("api/operai", v); toast("Salvato"); viewOperai(); } });
     const byMestiere = {};
     list.forEach((o) => (byMestiere[o.archiviato ? "Archiviati" : o.mestiere || "Altro"] ||= []).push(o));
     clear(main, head("Rubrica", "Operai", "Idraulici, elettricisti, muratori… con i loro numeri, da assegnare alle segnalazioni.",
@@ -361,14 +361,14 @@
           h("button.btn.btn-sm", { onclick: () => edit(o) }, "Modifica"),
           h("button.btn.btn-sm.btn-danger", { onclick: async () => {
             if (!await confirmDialog("Eliminare l'operaio?", `${o.nome}: le segnalazioni assegnate resteranno senza operaio. Per tenerne traccia puoi archiviarlo.`)) return;
-            await DEL(`/api/operai/${o.id}`); toast("Eliminato"); viewOperai();
+            await DEL(`api/operai/${o.id}`); toast("Eliminato"); viewOperai();
           } }, "Elimina")))))))
       : h("div.card", emptyState("Rubrica vuota", "Aggiungi gli operai con cui lavori.", h("button.btn.btn-primary", { onclick: () => edit() }, "+ Nuovo operaio"))));
   }
 
   // ---------- Manutenzioni periodiche ----------
   async function viewManutenzioni() {
-    const [list, refs] = await Promise.all([GET("/api/routine"), loadRefs()]);
+    const [list, refs] = await Promise.all([GET("api/routine"), loadRefs()]);
     const unitaLabel = { giorni: "giorni", settimane: "settimane", mesi: "mesi", anni: "anni" };
     const cadenza = (r) => r.ogni === 1 ? { giorni: "Ogni giorno", settimane: "Ogni settimana", mesi: "Ogni mese", anni: "Ogni anno" }[r.unita] : `Ogni ${r.ogni} ${unitaLabel[r.unita]}`;
     const fields = (r = {}) => [
@@ -386,7 +386,7 @@
       formModal({ title: r ? "Modifica manutenzione" : "Nuova manutenzione periodica",
         subtitle: "Qualche giorno prima di ogni scadenza viene creata da sola una segnalazione (assegnata, se c'è l'operaio).",
         fields: fields(r), values: r || {},
-        submit: async (v) => { r ? await PUT(`/api/routine/${r.id}`, v) : await POST("/api/routine", v); toast("Salvato"); viewManutenzioni(); } });
+        submit: async (v) => { r ? await PUT(`api/routine/${r.id}`, v) : await POST("api/routine", v); toast("Salvato"); viewManutenzioni(); } });
     };
     clear(main, head("Routine", "Manutenzioni periodiche", "Controlli e manutenzioni ricorrenti: es. una volta al mese il filtro dell'acqua.",
       h("button.btn.btn-primary", { onclick: () => edit() }, "+ Nuova manutenzione")),
@@ -397,12 +397,12 @@
       h("div.r", r.attiva && h("span.chip.violet.plain", "Prossima " + fmtDate(r.prossima)),
         h("a.btn.btn-sm", { href: `#/segnalazioni?routine=${r.id}` }, "Storico"),
         h("button.btn.btn-sm", { title: "Crea subito la segnalazione della prossima scadenza", onclick: async () => {
-          const x = await POST(`/api/routine/${r.id}/genera`); toast("Segnalazione creata"); location.hash = `#/segnalazioni/${x.segnalazione_id}`;
+          const x = await POST(`api/routine/${r.id}/genera`); toast("Segnalazione creata"); location.hash = `#/segnalazioni/${x.segnalazione_id}`;
         } }, "Crea ora"),
         h("button.btn.btn-sm", { onclick: () => edit(r) }, "Modifica"),
         h("button.btn.btn-sm.btn-danger", { onclick: async () => {
           if (!await confirmDialog("Eliminare la manutenzione?", "Le segnalazioni già create restano.")) return;
-          await DEL(`/api/routine/${r.id}`); toast("Eliminata"); viewManutenzioni();
+          await DEL(`api/routine/${r.id}`); toast("Eliminata"); viewManutenzioni();
         } }, "Elimina")))))
       : emptyState("Nessuna manutenzione periodica", "Programma i controlli ricorrenti: le segnalazioni si creeranno da sole.",
         h("button.btn.btn-primary", { onclick: () => edit() }, "+ Nuova manutenzione"))));
@@ -418,19 +418,19 @@
           !compact && f.segnalazione_id && h("a", { href: `#/segnalazioni/${f.segnalazione_id}` }, `Intervento ${f.s_numero}/${f.s_anno}`),
           f.file_nome && h("span", `📎 ${f.file_nome} (${bytes(f.file_dim)})`), f.note && h("span", f.note.slice(0, 80)))),
       h("div.r",
-        f.file_nome && h("a.btn.btn-sm", { href: `/api/fatture/${f.id}/file?vedi=1`, target: "_blank", rel: "noopener" }, "Apri"),
+        f.file_nome && h("a.btn.btn-sm", { href: `api/fatture/${f.id}/file?vedi=1`, target: "_blank", rel: "noopener" }, "Apri"),
         f.stato === "da_pagare" && h("button.btn.btn-sm.btn-primary", { onclick: async () => {
-          await PUT(`/api/fatture/${f.id}`, { ...f, stato: "pagata", pagata_il: "" }); toast("Segnata come pagata"); done();
+          await PUT(`api/fatture/${f.id}`, { ...f, stato: "pagata", pagata_il: "" }); toast("Segnata come pagata"); done();
         } }, "Segna pagata"),
         h("button.btn.btn-sm", { onclick: () => modificaFattura(f, done) }, "Modifica"),
         h("button.btn.btn-sm.btn-danger", { onclick: async () => {
           if (!await confirmDialog("Eliminare la fattura?", "Anche il file caricato verrà cancellato.")) return;
-          await DEL(`/api/fatture/${f.id}`); toast("Eliminata"); done();
+          await DEL(`api/fatture/${f.id}`); toast("Eliminata"); done();
         } }, "Elimina")));
   }
 
   async function fatturaFields(withFile, preset = {}) {
-    const [refs, segn] = await Promise.all([loadRefs(), GET("/api/segnalazioni")]);
+    const [refs, segn] = await Promise.all([loadRefs(), GET("api/segnalazioni")]);
     const segOpts = [["", "— nessuno —"], ...segn.filter((s) => !["pagata", "annullata"].includes(s.stato) || s.id === preset.segnalazione_id)
       .map((s) => [s.id, `${numero(s)} · ${s.titolo} (${s.condominio})`])];
     return [
@@ -451,14 +451,14 @@
       submit: async (v) => {
         const fd = new FormData();
         for (const [k, val] of Object.entries(v)) if (val != null && val !== "") fd.append(k, val);
-        await api("POST", "/api/fatture", fd); toast("Fattura caricata"); done();
+        await api("POST", "api/fatture", fd); toast("Fattura caricata"); done();
       } });
   }
 
   async function modificaFattura(f, done) {
     const fields = await fatturaFields(false, f);
     formModal({ title: "Modifica fattura", fields, values: f,
-      submit: async (v) => { await PUT(`/api/fatture/${f.id}`, v); toast("Salvato"); done(); } });
+      submit: async (v) => { await PUT(`api/fatture/${f.id}`, v); toast("Salvato"); done(); } });
   }
 
   async function viewFatture() {
@@ -467,7 +467,7 @@
     const total = h("span.muted.small");
     const sel = (key, opts) => { const s = h("select", { onchange: () => { state[key] = s.value; load(); } }, opts.map(([v, l]) => h("option", { value: String(v) }, l))); return s; };
     async function load() {
-      const rows = await GET("/api/fatture?" + new URLSearchParams(Object.entries(state).filter(([, v]) => v)));
+      const rows = await GET("api/fatture?" + new URLSearchParams(Object.entries(state).filter(([, v]) => v)));
       const tot = rows.reduce((t, f) => t + Number(f.importo || 0), 0), dp = rows.filter((f) => f.stato === "da_pagare").reduce((t, f) => t + Number(f.importo || 0), 0);
       total.textContent = rows.length ? `${rows.length} fatture · totale ${euro(tot)} · da pagare ${euro(dp)}` : "";
       clear(list, rows.length ? rows.map((f) => fatturaItem(f, load)) : emptyState("Nessuna fattura", "Carica le fatture che ti inviano gli operai."));
@@ -492,7 +492,7 @@
         const v = form.values();
         if (v.nuova !== v.ripeti) throw new Error("Le due password non coincidono");
         btn.disabled = true;
-        await POST("/api/password", { attuale: v.attuale, nuova: v.nuova });
+        await POST("api/password", { attuale: v.attuale, nuova: v.nuova });
         toast("Password aggiornata: gli altri dispositivi sono stati disconnessi"); viewAccount();
       } catch (e) { showFormError(form.el, e.message); } finally { btn.disabled = false; }
     } }, "Cambia password");

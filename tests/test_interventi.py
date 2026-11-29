@@ -204,6 +204,44 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         await self.call(c, "POST", "/api/login", {"password": "segreto-lungo"})
         await self.call(c, "GET", "/api/amministratori")
 
+    async def test_behind_traefik(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from interventi import admin
+        proxy = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https",
+                 "X-Forwarded-Prefix": "/interventi/admin"}
+        # Senza password l'amministrazione non è mai servita a chi arriva da Traefik (pagina compresa)
+        self.assertEqual((await self.admin.get("/", headers=proxy)).status, 403)
+        self.assertEqual((await self.admin.get("/api/amministratori", headers={**self.H, **proxy})).status, 403)
+        await self.call(self.admin, "GET", "/api/amministratori")  # in locale sì
+        # Con password: cookie proprio dell'amministrazione, Secure e limitato al prefisso
+        c = TestClient(TestServer(admin.make_app(self.pool, password="segreto-lungo", trust_proxy=True)))
+        await c.start_server()
+        self.clients.append(c)
+        self.assertEqual((await c.get("/", headers=proxy)).status, 200)
+        r = await c.post("/api/login", json={"password": "segreto-lungo"}, headers={**self.H, **proxy})
+        self.assertEqual(r.status, 200)
+        cookie = r.cookies["gi_admin"]
+        self.assertEqual(cookie["path"], "/interventi/admin/")
+        self.assertTrue(cookie["secure"])
+        # Tentativi falliti contati per l'IP vero (X-Forwarded-For), non per quello di Traefik
+        for _ in range(8):
+            await c.post("/api/login", json={"password": "no"}, headers={**self.H, **proxy})
+        blocked = await c.post("/api/login", json={"password": "segreto-lungo"}, headers={**self.H, **proxy})
+        self.assertEqual(blocked.status, 429)
+        other = await c.post("/api/login", json={"password": "segreto-lungo"},
+                             headers={**self.H, **proxy, "X-Forwarded-For": "198.51.100.1"})
+        self.assertEqual(other.status, 200)
+        # La dashboard AC usa il suo cookie: le due sessioni non si sovrascrivono
+        cred = await self.call(self.admin, "POST", "/api/amministratori",
+                               {"nome": "Mario Rossi", "username": "mario.rossi"}, status=201)
+        ac = await self.ac_client()
+        r = await ac.post("/api/login", json={"username": "mario.rossi", "password": cred["password"]},
+                          headers={**self.H, **proxy, "X-Forwarded-Prefix": "/interventi/amministratore"})
+        self.assertEqual(r.status, 200)
+        self.assertNotIn("gi_admin", r.cookies)
+        self.assertEqual(r.cookies["gi_sessione"]["path"], "/interventi/amministratore/")
+
     async def test_workflow_and_invoice(self):
         c = await self.new_ac()
         cond = await self.call(c, "POST", "/api/condomini", {"nome": "Via Roma 12"}, status=201)

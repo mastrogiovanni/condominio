@@ -8,13 +8,13 @@
   window.onUnauthorized = () => showLogin();
 
   async function start() {
-    try { info = await GET("/api/sessione"); }
+    try { info = await GET("api/sessione"); }
     catch (e) { clear(root, h("div.loading", e.message)); return; }
     if (info.richiede_login && !info.autenticato) showLogin(); else showApp();
   }
 
   function logo() {
-    return h("a.logo", { href: "/" }, h("img", { src: "/static/logo.svg", alt: "" }),
+    return h("a.logo", { href: "./" }, h("img", { src: "static/logo.svg", alt: "" }),
       h("span", "Gestione interventi", h("small", "Amministrazione")));
   }
 
@@ -25,7 +25,7 @@
     const form = h("form.login-card", {
       onsubmit: async (e) => {
         e.preventDefault(); btn.disabled = true; err.hidden = true;
-        try { await POST("/api/login", { password: pw.value }); info.autenticato = true; showApp(); }
+        try { await POST("api/login", { password: pw.value }); info.autenticato = true; showApp(); }
         catch (x) { err.textContent = x.message; err.hidden = false; }
         finally { btn.disabled = false; }
       } }, err, h("label.fl", "Password"), pw, btn);
@@ -47,7 +47,7 @@
     renderList(main);
   }
 
-  async function logout() { try { await POST("/api/logout"); } catch { } location.reload(); }
+  async function logout() { try { await POST("api/logout"); } catch { } location.reload(); }
 
   async function renderList(main) {
     const list = h("div.list", h("div.loading", "Caricamento…"));
@@ -59,7 +59,7 @@
         h("div.actions", h("button.btn.btn-primary", { onclick: () => editAc(null, main) }, "+ Nuovo amministratore"))),
       h("div.card", list));
     let acs;
-    try { acs = await GET("/api/amministratori"); }
+    try { acs = await GET("api/amministratori"); }
     catch (e) { clear(list, emptyState("Errore", e.message)); return; }
     if (!acs.length) {
       clear(list, emptyState("Nessun amministratore registrato", "Registra il primo amministratore: riceverai una password provvisoria da comunicargli.",
@@ -99,9 +99,9 @@
       subtitle: a ? "@" + a.username : "Registra un amministratore di condominio e assegnagli le credenziali.",
       fields, values: a || {}, label: a ? "Salva" : "Registra",
       submit: async (v) => {
-        if (a) { await PUT(`/api/amministratori/${a.id}`, v); toast("Salvato"); }
+        if (a) { await PUT(`api/amministratori/${a.id}`, v); toast("Salvato"); }
         else {
-          const r = await POST("/api/amministratori", v);
+          const r = await POST("api/amministratori", v);
           showCredentials("Amministratore registrato", r.username, r.password);
         }
         renderList(main);
@@ -123,12 +123,12 @@
   function resetPassword(a) {
     formModal({ title: "Nuova password", subtitle: `Per @${a.username}. Le sessioni aperte verranno chiuse.`,
       fields: [{ name: "password", label: "Password", hint: "Lascia vuoto per generarne una." }], label: "Reimposta",
-      submit: async (v) => { const r = await POST(`/api/amministratori/${a.id}/password`, v); showCredentials("Password reimpostata", a.username, r.password); } });
+      submit: async (v) => { const r = await POST(`api/amministratori/${a.id}/password`, v); showCredentials("Password reimpostata", a.username, r.password); } });
   }
 
   async function toggle(a, main) {
     if (a.attivo && !await confirmDialog("Disattivare l'amministratore?", `${a.nome} non potrà più accedere finché non lo riattivi. I suoi dati restano.`, "Disattiva")) return;
-    try { await PUT(`/api/amministratori/${a.id}`, { ...a, attivo: !a.attivo }); toast(a.attivo ? "Disattivato" : "Riattivato"); renderList(main); }
+    try { await PUT(`api/amministratori/${a.id}`, { ...a, attivo: !a.attivo }); toast(a.attivo ? "Disattivato" : "Riattivato"); renderList(main); }
     catch (e) { toast(e.message, true); }
   }
 
@@ -136,7 +136,7 @@
     formModal({ title: "Eliminare l'amministratore?",
       subtitle: `Verranno cancellati per sempre anche i suoi condomini, operai, segnalazioni e fatture (${a.segnalazioni} segnalazioni). Per confermare scrivi il nome utente: ${a.username}`,
       fields: [{ name: "conferma", label: "Nome utente", required: true }], label: "Elimina definitivamente",
-      submit: async (v) => { await DEL(`/api/amministratori/${a.id}?conferma=${encodeURIComponent(v.conferma)}`); toast("Eliminato"); renderList(main); } });
+      submit: async (v) => { await DEL(`api/amministratori/${a.id}?conferma=${encodeURIComponent(v.conferma)}`); toast("Eliminato"); renderList(main); } });
   }
 
   start();

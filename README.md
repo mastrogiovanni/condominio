@@ -207,10 +207,10 @@ Il servizio `interventi` è una versione minimale di Gestendo, pensata per l'amm
 (AC) che ha pochi interventi e pochi operai di fiducia. Gira nel suo container, usa lo stesso PostgreSQL
 (schema `interventi`) ed è indipendente dal resto del sistema. Ha due dashboard su due porte (8092 e 8093 non si sovrappongono alla demo, che usa la 8090):
 
-| Indirizzo | Chi | Cosa |
-|---|---|---|
-| `http://127.0.0.1:8092/` (`INTERVENTI_ADMIN_PORT`) | amministratore del sistema | registra gli AC e ne gestisce le credenziali: password provvisoria (generata o scelta), reimpostazione, disattivazione, eliminazione |
-| `http://127.0.0.1:8093/` (`INTERVENTI_AC_PORT`) | ogni AC, con nome utente e password | i suoi condomini, segnalazioni, operai, manutenzioni e fatture |
+| Da internet (Traefik, HTTPS) | In locale | Chi | Cosa |
+|---|---|---|---|
+| `https://PUBLIC_HOST/interventi/admin/` | `http://127.0.0.1:8092/` (`INTERVENTI_ADMIN_PORT`) | amministratore del sistema | registra gli AC e ne gestisce le credenziali: password provvisoria (generata o scelta), reimpostazione, disattivazione, eliminazione |
+| `https://PUBLIC_HOST/interventi/amministratore/` | `http://127.0.0.1:8093/` (`INTERVENTI_AC_PORT`) | ogni AC, con nome utente e password | i suoi condomini, segnalazioni, operai, manutenzioni e fatture |
 
 L'AC, dopo il primo accesso (deve sostituire la password provvisoria), può:
 
@@ -234,12 +234,11 @@ L'AC, dopo il primo accesso (deve sostituire la password provvisoria), può:
   database). Una fattura collegata a un intervento "chiuso da fatturare" lo porta a "fatturata"; quando
   tutte le sue fatture sono pagate, l'intervento diventa "pagato".
 
-Ogni AC vede solo i propri dati. Entrambe le porte sono pubblicate solo su `127.0.0.1` (da un altro
-computer: `ssh -N -L 8092:127.0.0.1:8092 -L 8093:127.0.0.1:8093 utente@server`). Per aprire la dashboard
-AC alla rete locale: `INTERVENTI_AC_BIND=0.0.0.0`; per internet serve HTTPS davanti (e
-`INTERVENTI_SECURE_COOKIE=true`). Con `INTERVENTI_ADMIN_PASSWORD` l'amministrazione chiede una password;
-vuota, è aperta a chi raggiunge la porta locale, come l'interfaccia di amministrazione del core.
-Variabili in `.env.example`.
+Ogni AC vede solo i propri dati. Da internet le due dashboard passano da Traefik (HTTPS, cookie
+`Secure` e separati per dashboard); le porte locali sono pubblicate solo su `127.0.0.1` (per la rete
+locale: `INTERVENTI_AC_BIND=0.0.0.0`). **L'amministrazione da internet richiede
+`INTERVENTI_ADMIN_PASSWORD`** (almeno 10 caratteri): senza, la porta locale è aperta senza login, come
+l'interfaccia di amministrazione del core, e chi arriva da Traefik riceve 403. Variabili in `.env.example`.
 
 ## Bozze di e-mail (IMAP Aruba)
 

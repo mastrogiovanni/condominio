@@ -1,8 +1,9 @@
 """Interfaccia di amministrazione: registra gli amministratori di condominio (AC) e ne gestisce le
-credenziali. Porta a sé (INTERVENTI_ADMIN_PORT), pubblicata solo su 127.0.0.1.
+credenziali. Porta a sé (INTERVENTI_ADMIN_PORT) su 127.0.0.1, e da internet tramite Traefik su
+https://PUBLIC_HOST/interventi/admin/.
 
 Con INTERVENTI_ADMIN_PASSWORD impostata chiede la password; senza, è aperta a chi raggiunge la porta
-(come l'interfaccia di amministrazione del core, che è solo locale)."""
+locale (come l'interfaccia di amministrazione del core) e rifiutata a chi arriva da Traefik."""
 import hmac
 import logging
 import re
@@ -26,7 +27,7 @@ async def _is_admin(request) -> bool:
     cfg = request.app[CONFIG]
     if not cfg["password"]:
         return True
-    token = request.cookies.get(auth.SESSION_COOKIE)
+    token = request.cookies.get(auth.ADMIN_COOKIE)
     if not token:
         return False
     return bool(await request.app[POOL].fetchval(
@@ -36,6 +37,11 @@ async def _is_admin(request) -> bool:
 
 @web.middleware
 async def require_admin(request, handler):
+    if not request.app[CONFIG]["password"] and auth.via_proxy(request):
+        # Senza password l'amministrazione è solo per chi è su questo computer, mai da internet
+        log.warning("Amministrazione senza INTERVENTI_ADMIN_PASSWORD raggiunta dal proxy: rifiutata")
+        return web.Response(status=403, text="Amministrazione non disponibile da internet: imposta "
+                                             "INTERVENTI_ADMIN_PASSWORD (almeno 10 caratteri) in .env\n")
     if request.path.startswith("/api/") and request.path not in ("/api/sessione", "/api/login"):
         if not await _is_admin(request):
             return errore("accesso richiesto", 401)
@@ -66,17 +72,17 @@ async def login(request):
         "INSERT INTO interventi.sessioni (token_hash, ruolo, scade) VALUES ($1, 'admin', $2)",
         auth.token_hash(token), datetime.now(timezone.utc) + timedelta(hours=auth.SESSION_HOURS))
     resp = ok()
-    auth.set_session_cookie(resp, token, cfg["secure_cookie"])
+    auth.set_session_cookie(resp, request, auth.ADMIN_COOKIE, token, cfg["secure_cookie"])
     return resp
 
 
 async def logout(request):
-    token = request.cookies.get(auth.SESSION_COOKIE)
+    token = request.cookies.get(auth.ADMIN_COOKIE)
     if token:
         await request.app[POOL].execute("DELETE FROM interventi.sessioni WHERE token_hash = $1",
                                         auth.token_hash(token))
     resp = ok()
-    auth.clear_session_cookie(resp)
+    auth.clear_session_cookie(resp, request, auth.ADMIN_COOKIE)
     return resp
 
 
@@ -182,12 +188,14 @@ async def elimina(request):
     return ok()
 
 
-def make_app(pool, *, password: str = "", url_ac: str = "", secure_cookie: bool = False) -> web.Application:
+def make_app(pool, *, password: str = "", url_ac: str = "", secure_cookie: bool = False,
+             trust_proxy: bool = False) -> web.Application:
     app = web.Application(middlewares=[auth.security_middleware, invalid_middleware, require_admin],
                           client_max_size=64 * 1024)
     app[POOL] = pool
     app[CONFIG] = {"password": password, "url_ac": url_ac, "secure_cookie": secure_cookie}
     app[THROTTLE] = auth.Throttle()
+    app[auth.TRUST_PROXY] = trust_proxy
     app.router.add_get("/", page("admin.html"))
     app.router.add_get("/static/{name}", static)
     app.router.add_get("/api/sessione", sessione)
