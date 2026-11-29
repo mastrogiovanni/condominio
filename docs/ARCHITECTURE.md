@@ -9,29 +9,175 @@ Each component runs in its own container (`compose.yaml`, one `Dockerfile` targe
 talks to the others **only through NATS JetStream**. Payloads are documented in
 [NATS.md](NATS.md); security layers in [SICUREZZA.md](SICUREZZA.md).
 
+```mermaid
+flowchart TB
+  %% Colors = kind of component; boxes with a title = one container (compose service)
+  classDef actor fill:#ffffff,stroke:#555,color:#222,stroke-width:2px
+  classDef external fill:#eeeeee,stroke:#888,color:#222,stroke-dasharray:4 3
+  classDef edge fill:#fde2c8,stroke:#d9822b,color:#222
+  classDef connector fill:#d6e9ff,stroke:#2f6fb3,color:#222
+  classDef module fill:#dff3e0,stroke:#3c8a40,color:#222
+  classDef mcp fill:#e6e0ff,stroke:#5a4bb3,color:#222
+  classDef dashboard fill:#fff4bf,stroke:#b38f00,color:#222
+  classDef queue fill:#f3dcf5,stroke:#8e3a9a,color:#222
+  classDef db fill:#cfe8e8,stroke:#2a7f7f,color:#222
+  classDef volume fill:#f5f5f5,stroke:#2a7f7f,color:#222,stroke-dasharray:2 2
+
+  %% ---------------- People ----------------
+  RES(["Residents"]):::actor
+  OPS(["System operator<br/>on this host / SSH tunnel"]):::actor
+  ACU(["Condominium administrators (AC)"]):::actor
+
+  %% ---------------- External services ----------------
+  subgraph EXT["External services"]
+    TGAPI["Telegram Bot API"]:::external
+    WAAPI["WhatsApp<br/>Baileys (WhatsApp Web) or Meta Cloud API"]:::external
+    LE["Let's Encrypt"]:::external
+    LLM["LLM provider<br/>OpenRouter / ..."]:::external
+    CED["CedHouse portal"]:::external
+    GES["Gestendo portal"]:::external
+    IMAP["IMAP server<br/>Drafts folder"]:::external
+  end
+
+  %% ---------------- Edge ----------------
+  TRAEFIK["traefik<br/>:80 to :443, HTTPS, routes by Docker labels"]:::edge
+
+  %% ---------------- Connectors (channel bots) ----------------
+  subgraph C_TG["telegram container"]
+    TG["bot_telegram.py<br/>long polling getUpdates"]:::connector
+  end
+  subgraph C_WA["whatsapp container"]
+    WA["bot_whatsapp.py<br/>whatsapp.py + bridge.js (Baileys)<br/>or whatsapp_cloud.py webhook :8082"]:::connector
+  end
+  subgraph C_WEB["web container"]
+    WEB["bot_web.py / webchat.py<br/>API + Server-Sent Events :8081"]:::connector
+    PWA["Resident web chat PWA<br/>webchat/ - public at /"]:::dashboard
+  end
+  subgraph C_EMAIL["email container - profile email"]
+    EMAIL["bot_email.py / mail_drafts.py<br/>saves drafts, never sends"]:::connector
+  end
+  CLI["draft_email.py CLI"]:::connector
+
+  %% ---------------- Message queue ----------------
+  subgraph C_NATS["nats container - JetStream, file storage, no published ports"]
+    S_IN[["stream CONDOMINIO_IN<br/>condominio.in.{source}"]]:::queue
+    S_OUT[["stream CONDOMINIO_OUT<br/>condominio.out.{source}"]]:::queue
+    S_EM[["stream CONDOMINIO_EMAIL<br/>condominio.email.draft"]]:::queue
+    BE[["core NATS, best effort<br/>condominio.event.* / receipt / email_result"]]:::queue
+    KV[("KV condominio_status<br/>telegram / whatsapp / web")]:::queue
+  end
+
+  %% ---------------- Core ----------------
+  subgraph C_CORE["core container"]
+    CORE["core.py<br/>security.py - store.py<br/>dedup, rate limit, OutputFilter"]:::module
+    POOL["pi_harness.py<br/>SessionPool: 1 Pi process per chat"]:::module
+    EXTN["Pi extensions harness/<br/>guard.ts - cedhouse.ts - gestendo.ts<br/>skills/ - system.md"]:::module
+    CEDMCP["cedhouse-mcp<br/>MCP over stdio + documents.py"]:::mcp
+    GESMCP["gestendo-mcp<br/>MCP over stdio"]:::mcp
+    ADMIN["Admin dashboard<br/>dashboard.py + web/ :8080<br/>only 127.0.0.1:8088<br/>Home - WhatsApp QR - Conversazioni<br/>Sessioni - Condomini - Documenti"]:::dashboard
+  end
+
+  %% ---------------- Interventi ----------------
+  subgraph C_INT["interventi container"]
+    INTMOD["workflow.py - ricorrenze.py<br/>auth.py - db.py"]:::module
+    IADM["Interventi admin dashboard<br/>admin.py :8090<br/>127.0.0.1:8092 or /interventi/admin/"]:::dashboard
+    IAC["Interventi AC dashboard<br/>ac.py :8091<br/>127.0.0.1:8093 or /interventi/amministratore/"]:::dashboard
+  end
+
+  %% ---------------- Setup ----------------
+  subgraph C_SETUP["setup container - compose.setup.yaml, only until SETUP_COMPLETED=true"]
+    SETUP["Setup wizard<br/>configurazione.py + web/configurazione.*<br/>only 127.0.0.1:8088"]:::dashboard
+  end
+  ENV[(".env / email.toml")]:::volume
+
+  %% ---------------- Databases and volumes ----------------
+  subgraph DATA["Databases and volumes"]
+    PG[("db - PostgreSQL 17<br/>table messages<br/>schema interventi")]:::db
+    REDIS[("redis 7.4 - AOF<br/>downloaded documents archive<br/>internal network documenti")]:::db
+    KB[("documenti/<br/>knowledge base, read-only")]:::volume
+    SESS[("pi-agent volume<br/>Pi sessions, identity, reports")]:::volume
+    DDOC[("documenti-scaricati volume<br/>uuid.pdf + uuid.md")]:::volume
+  end
+
+  %% ---------------- Users in ----------------
+  RES --> TGAPI
+  RES --> WAAPI
+  RES -->|"HTTPS"| TRAEFIK
+  ACU -->|"HTTPS"| TRAEFIK
+  OPS -->|"localhost"| ADMIN
+  OPS -->|"localhost"| IADM
+  OPS -->|"localhost"| SETUP
+  LE -.->|"ACME certificates"| TRAEFIK
+
+  %% ---------------- Edge routing ----------------
+  TRAEFIK -->|"/"| PWA
+  TRAEFIK -->|"/whatsapp/webhook"| WA
+  TRAEFIK -->|"/interventi/admin/"| IADM
+  TRAEFIK -->|"/interventi/amministratore/"| IAC
+  PWA <--> WEB
+
+  %% ---------------- Channels ----------------
+  TGAPI <--> TG
+  WAAPI <--> WA
+
+  %% ---------------- Message flow ----------------
+  TG & WA & WEB -->|"Inbound"| S_IN
+  S_IN -->|"durable core"| CORE
+  CORE -->|"Outbound"| S_OUT
+  S_OUT -->|"durable bot-{source}"| TG & WA & WEB
+  CORE <-.->|"events / receipts"| BE
+  BE <-.-> TG & WA & WEB
+  TG & WA & WEB -.->|"channel status, QR"| KV
+
+  CLI -->|"EmailDraft"| S_EM
+  S_EM -->|"durable email"| EMAIL
+  EMAIL -->|"IMAP APPEND"| IMAP
+  EMAIL -.->|"email_result"| BE
+
+  %% ---------------- Core internals ----------------
+  CORE --> POOL
+  POOL -->|"JSONL over stdin/stdout"| EXTN
+  POOL -->|"prompts"| LLM
+  POOL --> SESS
+  EXTN -->|"read-only tools"| KB
+  EXTN --> CEDMCP
+  EXTN --> GESMCP
+  CEDMCP --> CED
+  CEDMCP -->|"PDF to Markdown"| LLM
+  CEDMCP --> REDIS
+  CEDMCP --> DDOC
+  GESMCP --> GES
+  CORE -->|"messages, receipts"| PG
+
+  ADMIN --> PG
+  ADMIN --> SESS
+  ADMIN --> REDIS
+  ADMIN --> DDOC
+  KV -.-> ADMIN
+
+  %% ---------------- Interventi ----------------
+  IADM --> INTMOD
+  IAC --> INTMOD
+  INTMOD -->|"schema interventi"| PG
+
+  SETUP -->|"writes"| ENV
+
+  %% ---------------- Legend ----------------
+  subgraph LEGEND["Legend"]
+    direction LR
+    L1["connector"]:::connector
+    L2["module"]:::module
+    L3["MCP server"]:::mcp
+    L4["dashboard / UI"]:::dashboard
+    L5[["NATS"]]:::queue
+    L6[("database")]:::db
+    L7[("volume / file")]:::volume
+    L8["external"]:::external
+  end
 ```
-                         Internet (HTTPS, Let's Encrypt)
-                                     │
-                                 ┌───┴────┐
-                                 │traefik │  :80 → :443
-                                 └─┬────┬─┘
-                    Host / only    │       admin dashboard: 127.0.0.1:8088 only, not routed
-                                   ▼
- Telegram API ◄──► ┌─────────┐   ┌─────┐   ┌──────────────────────────────┐
-                   │telegram │   │ web │   │ core                         │
- WhatsApp     ◄──► ├─────────┤   │:8081│   │  core.py ── dashboard :8080  │
- (Baileys,         │whatsapp │   └──┬──┘   │    │                         │
-  bridge.js)       └────┬────┘      │      │  SessionPool: 1 Pi per chat  │──► postgres (db)
-                        │           │      │    └─ guard.ts, cedhouse.ts ─┼──► cedhouse-mcp ──► CedHouse portal
-                        ▼           ▼      └──────────────┬───────────────┘
-              ┌──────────────────────────────────────────┴─────────┐
-              │ nats (JetStream, file storage, no published ports) │
-              └──────────────────────────┬─────────────────────────┘
-                                         ▼
-                           ┌──────────────────────────┐
-  draft_email.py (CLI) ──► │ email (profile "email")  │──► IMAP server, Drafts folder
-                           └──────────────────────────┘
-```
+
+Solid arrows are durable paths (JetStream, database writes, HTTP); dotted arrows are best-effort
+NATS messages and status. Each titled box is one container (`compose.yaml` service).
 
 ## Message flow
 
