@@ -3,7 +3,7 @@
 > **Più amministratori.** Dal passaggio a più amministratori le impostazioni sono nel database (`tenants.py`,
 > `impostazioni.py`) e ogni messaggio porta uno `user_id`. C'è un servizio in più, `admin` (porta 8086), e la dashboard
 > del core (8088) richiede il login. Dove qui si legge `.env`, `email.toml` o "un solo processo per chat", valgono il
-> [README](../README.md#di-chi-è-un-messaggio) e [SICUREZZA.md](SICUREZZA.md#separazione-tra-amministratori).
+> [GUIDA](GUIDA.md#di-chi-è-un-messaggio) e [SICUREZZA.md](SICUREZZA.md#separazione-tra-amministratori).
 
 The Condominium Assistant answers residents' questions on three channels (Telegram, WhatsApp and a
 web chat PWA) by running the Pi coding agent, locked down to read-only tools, over the documents in
@@ -261,7 +261,7 @@ Tools exposed to the model, prefixed `portale_`: `rate_da_pagare`, `versamenti`,
 `cerca_documenti`, `scarica_documento`, `elenca_gestioni`, `spese_gestione`, `preventivo_consuntivo`,
 `elenco_fatture`, `fornitori_condominio`. Portal API notes are in `mcp/docs/API_CEDHOUSE.md`.
 
-##### Downloaded documents archive (`mcp/src/cedhouse_mcp/documents.py`)
+##### Downloaded documents archive (`src/mcp/src/cedhouse_mcp/documents.py`)
 
 Every file downloaded from the portal (`scarica_documento`, `ultima_detrazione_fiscale`,
 `regolamento_condominio`, `estratto_rate_pdf`) goes through `DocumentStore.get()`. Who may see a
@@ -403,7 +403,7 @@ docker compose exec email /app/.venv/bin/python draft_email.py --to a@example.co
 
 All application containers run as `node`, with `cap_drop: ALL` and `no-new-privileges`. Bots receive
 only their own channel's variables. For local development without Docker:
-`docker compose up -d nats db`, then `./run.sh core|telegram|whatsapp|web|email`.
+`docker compose up -d nats db`, then `./condominio dev core|telegram|whatsapp|web|email`.
 
 ## HTTP endpoints
 

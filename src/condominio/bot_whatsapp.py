@@ -1,0 +1,245 @@
+"""Bot WhatsApp: riceve i messaggi, li mette in coda e consegna le risposte del core.
+
+Il collegamento è dell'admin (impostazioni di sistema nel database), due fornitori:
+- "cloud":   WhatsApp Business Platform, la Cloud API ufficiale di Meta (whatsapp_cloud.py): webhook
+             HTTPS pubblicato da Traefik su https://PUBLIC_HOST/whatsapp/webhook. Vedi docs/WHATSAPP.md.
+- "baileys": ponte non ufficiale whatsapp-bridge/bridge.js via whatsapp.py, collegato con il QR come
+             dispositivo di un numero esistente (una sola linea, comune a tutti).
+
+Ogni amministratore decide solo se usarlo e a quali numeri rispondere. Di chi è un messaggio lo dicono
+la linea a cui è arrivato e il numero di chi scrive (tenants.Registry.whatsapp_route).
+
+Il bot invia solo risposte di servizio (a un messaggio del condomino). Opt-in e opt-out
+(STOP/AVVIA) sono gestiti da whatsapp_consent.py.
+
+Baileys non ripropone un messaggio già ricevuto, quindi la pubblicazione in coda viene ritentata
+finché NATS non risponde (Channel.submit_until_done); la Cloud API invece ripete la notifica se il
+webhook non risponde 200, quindi basta un tentativo. L'id "whatsapp:<jid>:<id del messaggio>" è
+stabile: se lo stesso messaggio arriva due volte, JetStream scarta il doppione.
+"""
+import asyncio
+import logging
+import os
+import re
+
+from condominio import PROJECT_DIR
+from condominio.config import setup_logging
+
+setup_logging()
+
+from condominio.bus import Bus, Inbound, Outbound, make_reply_to  # noqa: E402
+from condominio.channel import Channel, NotReady, PermanentDeliveryError, run_channel  # noqa: E402
+from condominio.tenants import Registry  # noqa: E402
+from condominio.whatsapp_consent import ConsentPolicy, ConsentStore  # noqa: E402
+
+log = logging.getLogger("condominio.whatsapp")
+
+BRIDGE_DIR = os.path.join(PROJECT_DIR, "whatsapp-bridge")
+WHATSAPP_AUTH_DIR = os.path.abspath(os.getenv("WHATSAPP_AUTH_DIR", os.path.join(BRIDGE_DIR, "auth")))
+WHATSAPP_DATA_DIR = os.path.abspath(os.getenv("WHATSAPP_DATA_DIR", WHATSAPP_AUTH_DIR))
+
+MSG_TEXT_ONLY = "Posso leggere solo messaggi di testo: scrivi la tua domanda, per favore."
+
+
+def chat_key(jid: str) -> str:
+    """Id della conversazione (e della sessione Pi): prefisso per non sovrapporsi agli id di Telegram."""
+    return "wa-" + re.sub(r"[^0-9A-Za-z_.-]", "_", jid.split("@")[0])
+
+
+def consent_key(user_id: int, sender: str) -> str:
+    return f"{user_id}:{sender}"
+
+
+def to_inbound(event: dict, registry: Registry) -> Inbound:
+    jid, sender = event["jid"], event.get("sender") or ""
+    tenant, allowed = registry.whatsapp_route(sender, event.get("phone_number_id"))
+    return Inbound(
+        id=f"whatsapp:{jid}:{event['id']}",
+        reply_to=make_reply_to("whatsapp", jid),
+        chat_id=chat_key(jid),
+        # Il testo dei non autorizzati non entra in coda: potrebbero essere i contatti personali del numero
+        text=event["text"] if allowed else None,
+        sender=sender,
+        sender_name=event.get("name"),
+        user_id=tenant.id if tenant else 0,
+        allowed=allowed,
+    )
+
+
+def to_whatsapp_markdown(text: str) -> str:
+    """Il modello scrive in Markdown; il grassetto di WhatsApp usa un solo asterisco."""
+    return re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
+
+
+def make_cloud(on_message, registry: Registry):
+    from condominio.whatsapp_cloud import WhatsAppCloud
+
+    def config() -> dict:
+        get = registry.system.get
+        return {"access_token": get("WHATSAPP_ACCESS_TOKEN"), "app_secret": get("WHATSAPP_APP_SECRET"),
+                "verify_token": get("WHATSAPP_VERIFY_TOKEN"), "api_version": get("WHATSAPP_API_VERSION"),
+                "phone_number_ids": registry.whatsapp_lines()}
+
+    return WhatsAppCloud(on_message, config, port=int(os.getenv("WHATSAPP_WEBHOOK_PORT", "8082")),
+                         path=os.getenv("WHATSAPP_WEBHOOK_PATH", "/whatsapp/webhook"))
+
+
+def make_baileys(on_message, bridge_dir: str = BRIDGE_DIR, auth_dir: str = WHATSAPP_AUTH_DIR):
+    from condominio.whatsapp import WhatsAppBridge
+    return WhatsAppBridge(bridge_dir, auth_dir, on_message)
+
+
+class WhatsAppChannel(Channel):
+    source = "whatsapp"
+
+    def __init__(self, bus: Bus, registry: Registry, consent: ConsentPolicy):
+        super().__init__(bus, registry)
+        self.consent = consent
+        self.bridge = None           # None = WhatsApp spento
+        self.provider = ""
+        self._bridge_task: asyncio.Task | None = None
+        self._stop = asyncio.Event()
+        self._tasks: set[asyncio.Task] = set()
+
+    def status(self) -> dict:
+        if self.bridge is None:
+            return {"state": "disabled"}
+        return {"provider": self.provider, **self.bridge.status, "optin": self.consent.mode}
+
+    def ready(self) -> bool:
+        # Con più numeri si guarda quello di ogni risposta (deliver); qui basta che WhatsApp sia acceso
+        return self.bridge is not None and (self.provider == "cloud" or self.bridge.status["state"] == "open")
+
+    # --- Impostazioni -----------------------------------------------------------------
+
+    def wanted(self) -> str:
+        system = self.registry.system
+        return system.get("WHATSAPP_PROVIDER") or "cloud" if self.registry.system_flag("WHATSAPP_ENABLED") else ""
+
+    async def sync(self):
+        """Accende, spegne o cambia il collegamento secondo le impostazioni di adesso."""
+        get = self.registry.system.get
+        self.consent.configure(get("WHATSAPP_OPTIN") or "notice", get("WHATSAPP_OPTIN_NOTICE"), get("WHATSAPP_OPTIN_REQUEST"))
+        wanted = self.wanted()
+        if wanted == self.provider:
+            if self.provider == "cloud":
+                self.bridge.changed()
+            return
+        await self._close_bridge()
+        if wanted:
+            log.info("Collegamento WhatsApp: %s", wanted)
+            self.provider = wanted
+            self.bridge = make_cloud(self.on_bridge_message, self.registry) if wanted == "cloud" \
+                else make_baileys(self.on_bridge_message)
+            self._bridge_task = asyncio.create_task(self.bridge.run())
+            self._bridge_task.add_done_callback(self._bridge_ended)
+
+    def _bridge_ended(self, task: asyncio.Task):
+        if not task.cancelled() and task.exception():
+            log.error("Collegamento WhatsApp interrotto: riavvio del servizio", exc_info=task.exception())
+            self._stop.set()  # il container riparte
+
+    async def _close_bridge(self):
+        if self.bridge is None:
+            return
+        self._bridge_task.cancel()
+        await asyncio.gather(self._bridge_task, return_exceptions=True)
+        await self.bridge.close()
+        self.bridge, self.provider = None, ""
+
+    def line(self, user_id: int | None) -> str:
+        """Phone Number ID da cui rispondere per l'amministratore (vuoto con il QR)."""
+        return self.registry.whatsapp_line(self.registry.get(user_id)) if self.provider == "cloud" else ""
+
+    def _background(self, coro):
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _reply_now(self, jid: str, text: str, line: str):
+        """Messaggio fisso (consenso, STOP...) inviato subito, senza passare dal core."""
+        try:
+            await self.bridge.send(jid, text, line)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Messaggio a %s non inviato: %s", jid, e)
+
+    async def _mark_read(self, message_id: str, line: str):
+        try:
+            await self.bridge.mark_read(message_id, line, typing=True)
+        except Exception as e:  # noqa: BLE001 - solo cortesia
+            log.debug("Conferma di lettura non inviata: %s", e)
+
+    async def on_bridge_message(self, event: dict):
+        inbound = to_inbound(event, self.registry)
+        line = event.get("phone_number_id") or ""
+        if not inbound.allowed:
+            log.warning("Messaggio da numero non autorizzato: %s", inbound.sender)
+        else:
+            decision = self.consent.decide(consent_key(inbound.user_id, inbound.sender), inbound.text)
+            if decision.reply:
+                await self._reply_now(event["jid"], decision.reply, line)
+            if not decision.forward:
+                return  # il testo non entra in coda: né nel database né nel modello
+        if inbound.allowed and not inbound.text:
+            if event.get("type"):  # Cloud API: foto, vocali, posizione...
+                await self._reply_now(event["jid"], MSG_TEXT_ONLY, line)
+            return
+        if inbound.allowed and self.registry.system_flag("WHATSAPP_TYPING_INDICATOR") and self.provider == "cloud":
+            self._background(self._mark_read(event["id"], line))
+        if self.provider == "cloud":
+            # Se NATS non risponde l'eccezione arriva al webhook (503) e Meta ripete la notifica
+            await self.submit(inbound)
+        else:
+            await self.submit_until_done(inbound, self._stop)
+
+    def adopt_legacy_consents(self):
+        """Consensi precedenti al multi-amministratore: passano a chi l'admin ha indicato."""
+        if self.registry.legacy_owner is not None:
+            self.consent.store.adopt(self.registry.legacy_owner)
+
+    async def run(self, stop: asyncio.Event):
+        self._stop = stop
+        self.adopt_legacy_consents()
+        await self.sync()
+        self.registry.on_change += [self.adopt_legacy_consents, self.sync]
+        try:
+            await stop.wait()
+        finally:
+            await self._close_bridge()
+
+    async def deliver(self, out: Outbound):
+        tenant = self.registry.get(out.user_id)
+        if tenant is None or not tenant.flag("WHATSAPP_ENABLED"):
+            raise PermanentDeliveryError("WhatsApp spento per questo amministratore")
+        if self.consent.stopped(consent_key(tenant.id, out.address.split("@")[0])):
+            raise PermanentDeliveryError("l'utente ha scritto STOP")
+        line = self.line(tenant.id)
+        if self.provider == "cloud" and not self.bridge.line_ready(line):
+            raise NotReady(f"numero WhatsApp {line or '(non impostato)'} non pronto")
+        try:
+            await self.bridge.send(out.address, to_whatsapp_markdown(out.text), line)
+        except Exception as e:
+            if getattr(e, "permanent", False):
+                raise PermanentDeliveryError(str(e)) from e
+            raise
+
+    async def on_event(self, event: dict):
+        if event.get("type") == "wait" and event.get("text") and self.ready():
+            try:
+                await self.bridge.send(event["reply_to"].partition(":")[2], event["text"], self.line(event.get("user_id")))
+            except Exception as e:  # noqa: BLE001 - solo un avviso
+                log.warning("Avviso di attesa non inviato: %s", e)
+
+
+KEYS = {"WHATSAPP_ENABLED", "WHATSAPP_ALLOWED_SENDERS", "WHATSAPP_PROVIDER", "WHATSAPP_ACCESS_TOKEN",
+        "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN", "WHATSAPP_API_VERSION",
+        "WHATSAPP_TYPING_INDICATOR", "WHATSAPP_OPTIN", "WHATSAPP_OPTIN_NOTICE", "WHATSAPP_OPTIN_REQUEST"}
+
+
+def main():
+    consent = ConsentPolicy(ConsentStore(os.path.join(WHATSAPP_DATA_DIR, "whatsapp-consent.json")))
+    asyncio.run(run_channel(WhatsAppChannel(Bus("whatsapp"), Registry(KEYS), consent)))
+
+
+if __name__ == "__main__":
+    main()

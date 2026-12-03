@@ -1,4 +1,4 @@
-"""Test dei controlli lato bot. Esecuzione: ./tests/run.sh"""
+"""Test dei controlli lato bot. Esecuzione: ./scripts/test.sh"""
 import json
 import os
 import tempfile
@@ -10,7 +10,7 @@ from tests.comune import tenant
 
 class TestSecurity(unittest.TestCase):
     def test_sanitize(self):
-        from security import sanitize_input
+        from condominio.security import sanitize_input
         self.assertEqual(sanitize_input("  ciao  ")[0], "ciao")
         self.assertEqual(sanitize_input("x" * 5000), (None, "messaggio troppo lungo"))
         self.assertEqual(sanitize_input("   "), (None, "messaggio vuoto"))
@@ -21,13 +21,13 @@ class TestSecurity(unittest.TestCase):
         self.assertTrue(sanitize_input("!ls")[0].startswith("Messaggio del condomino:"))
 
     def test_rate_limit(self):
-        from security import RateLimiter
+        from condominio.security import RateLimiter
         rl = RateLimiter(lambda: {"RATE_LIMIT_MESSAGES": "3", "RATE_LIMIT_DAILY": "100"})
         self.assertEqual([rl.check(1) for _ in range(4)], [None, None, None, "troppi messaggi ravvicinati"])
         self.assertIsNone(rl.check(2))  # utenti indipendenti
 
     def test_output_filter(self):
-        from security import OutputFilter
+        from condominio.security import OutputFilter
         with mock.patch.dict(os.environ, {"FAKE_API_KEY": "sk-segretissimo-123"}):
             f = OutputFilter("/srv/condominio")
         out = f.apply("chiave sk-segretissimo-123 in /srv/condominio/.env")
@@ -48,12 +48,12 @@ GESTENDO = dict(GESTENDO_ENABLED="true", GESTENDO_USERNAME="gu", GESTENDO_PASSWO
 
 class TestHarness(unittest.TestCase):
     def harness(self, user_id=1, system=None, **values):
-        from pi_harness import Harness
-        from impostazioni import SISTEMA
+        from condominio.pi_harness import Harness
+        from condominio.impostazioni import SISTEMA
         return Harness(tenant(user_id, **values), SISTEMA.load(system or {"OPENROUTER_API_KEY": "or-key"}))
 
     def test_env_and_command(self):
-        import pi_harness as bot
+        from condominio import pi_harness as bot
         with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://x", "AWS_SECRET_ACCESS_KEY": "aws"}):
             env = self.harness(BOT_API_KEY="telegram-token", **{"email_password": "imap"}).env()
         for secret in ("postgresql://x", "aws", "telegram-token", "imap"):
@@ -74,7 +74,7 @@ class TestHarness(unittest.TestCase):
         self.assertEqual(len(dirs), 4)
 
     def test_only_the_model_key_in_use(self):
-        import pi_harness as bot
+        from condominio import pi_harness as bot
         with mock.patch.object(bot, "PI_ENV_PASSTHROUGH", []):  # può venire dal .env locale
             env = self.harness(system={"PI_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "a", "OPENROUTER_API_KEY": "o"}).env()
         self.assertEqual((env["ANTHROPIC_API_KEY"], "OPENROUTER_API_KEY" in env), ("a", False))
@@ -99,7 +99,7 @@ class TestHarness(unittest.TestCase):
         self.assertNotIn("prepara_email_dati_personali", self.harness(EMAIL_ENABLED="true").tools)  # senza portale non serve
 
     def test_document_archive_is_separate(self):
-        import pi_harness as bot
+        from condominio import pi_harness as bot
         with mock.patch.object(bot, "DOCUMENTS_ROOT", "/data/d"), \
              mock.patch.dict(os.environ, {"REDIS_URL": "redis://redis:6379/0"}):
             env = self.harness(3, **CEDHOUSE).env("/tmp/s", "web-abc")
@@ -108,7 +108,7 @@ class TestHarness(unittest.TestCase):
         self.assertEqual(env["CONDOMINIO_CONVERSION_MODEL"], "google/gemini-3.1-flash-lite")
 
     def test_documents_folder_never_falls_back_to_another_one(self):
-        import pi_harness as bot
+        from condominio import pi_harness as bot
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bot, "DOCS_ROOT", tmp):
             with open(os.path.join(tmp, "contatti.md"), "w") as f:
                 f.write("di un altro")
@@ -135,7 +135,7 @@ class TestOpenRouterZdr(unittest.TestCase):
 
     def test_crea_models_json(self):
         import tempfile
-        from pi_harness import ensure_openrouter_zdr
+        from condominio.pi_harness import ensure_openrouter_zdr
         with tempfile.TemporaryDirectory() as d:
             ensure_openrouter_zdr(d)
             routing = self._models(d)["providers"]["openrouter"]["compat"]["openRouterRouting"]
@@ -144,7 +144,7 @@ class TestOpenRouterZdr(unittest.TestCase):
     def test_conserva_il_resto_e_corregge_valori(self):
         import json
         import tempfile
-        from pi_harness import ensure_openrouter_zdr
+        from condominio.pi_harness import ensure_openrouter_zdr
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "models.json"), "w", encoding="utf-8") as f:
                 json.dump({"providers": {
@@ -160,7 +160,7 @@ class TestOpenRouterZdr(unittest.TestCase):
 
     def test_json_non_valido(self):
         import tempfile
-        from pi_harness import ensure_openrouter_zdr
+        from condominio.pi_harness import ensure_openrouter_zdr
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "models.json"), "w", encoding="utf-8") as f:
                 f.write("{ non json")

@@ -1,5 +1,5 @@
 // Test dell'estensione di sicurezza harness/guard.ts (senza modello, deterministici).
-// Esecuzione: ./tests/run.sh
+// Esecuzione: ./scripts/test.sh
 import { createJiti } from "jiti";
 import assert from "node:assert/strict";
 import path from "node:path";

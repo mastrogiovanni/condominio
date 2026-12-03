@@ -11,7 +11,7 @@ on:
       paths:
         description: "File o cartelle da esaminare, separati da spazi"
         required: true
-        default: "core.py bus.py channel.py"
+        default: "src/condominio/core.py src/condominio/bus.py src/condominio/channel.py"
       severity:
         description: "Gravità minima"
         type: choice
@@ -92,10 +92,10 @@ jobs:
       - run: git apply --index "$RUNNER_TEMP/fix/fix.patch"
       - name: Pi, nella versione del Dockerfile
         run: npm install -g "@earendil-works/pi-coding-agent@$(sed -n 's/^ARG PI_VERSION=//p' Dockerfile)"
-      - run: bash tests/run.sh
+      - run: bash scripts/test.sh
       - name: Costruisci tutte le immagini
         run: |
-          for t in core whatsapp telegram web email setup interventi; do
+          for t in core whatsapp telegram web email admin interventi; do
             docker build --target "$t" -t "condominio-$t" .
           done
 

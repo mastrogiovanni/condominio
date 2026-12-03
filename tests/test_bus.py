@@ -1,6 +1,6 @@
 """Integrazione con un vero NATS JetStream: deduplica, crash del core, consegna al bot giusto.
 
-Richiede NATS_TEST_URL (tests/run.sh avvia un server temporaneo con Docker); altrimenti saltati.
+Richiede NATS_TEST_URL (./scripts/test.sh avvia un server temporaneo con Docker); altrimenti saltati.
 Pi e database sono finti (vedi test_pipeline).
 """
 import asyncio
@@ -8,10 +8,10 @@ import os
 import unittest
 from unittest import mock
 
-import bus as busmod
-import core
-from bus import IN_PREFIX, IN_STREAM, OUT_PREFIX, OUT_STREAM, Bus, Inbound, consume
-from pi_harness import PiResult
+from condominio import bus as busmod
+from condominio import core
+from condominio.bus import IN_PREFIX, IN_STREAM, OUT_PREFIX, OUT_STREAM, Bus, Inbound, consume
+from condominio.pi_harness import PiResult
 from tests.comune import registry, tenant
 from tests.test_pipeline import EchoChannel, FakeStore
 

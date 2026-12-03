@@ -2,7 +2,7 @@
 version: 2
 updates:
   - package-ecosystem: uv
-    directories: ["/", "/mcp"]
+    directories: ["/", "/src/mcp"]
     schedule: {interval: weekly}
     groups: {python: {patterns: ["*"]}}
   - package-ecosystem: npm

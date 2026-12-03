@@ -1,6 +1,6 @@
 """Servizio bozze e-mail: messaggio sulla coda, composizione, IMAP finto, comando draft_email.
 
-Il test con un vero NATS JetStream richiede NATS_TEST_URL (tests/run.sh lo imposta); altrimenti saltato.
+Il test con un vero NATS JetStream richiede NATS_TEST_URL (./scripts/test.sh lo imposta); altrimenti saltato.
 Nessun test si collega al server IMAP reale.
 """
 import asyncio
@@ -11,11 +11,11 @@ import unittest
 from email import policy
 from unittest import mock
 
-import bus as busmod
-import draft_email
-from bot_email import EmailService
-from bus import EMAIL_STREAM, EMAIL_SUBJECT, Bus, EmailDraft, consume
-from mail_drafts import (
+from condominio import bus as busmod
+from condominio import draft_email
+from condominio.bot_email import EmailService
+from condominio.bus import EMAIL_STREAM, EMAIL_SUBJECT, Bus, EmailDraft, consume
+from condominio.mail_drafts import (
     ConfigError, ImapConfig, ImapDrafter, ImapError, build_message, config_from_settings, find_drafts_folder,
 )
 from tests.comune import registry, tenant

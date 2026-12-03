@@ -8,9 +8,9 @@ import time
 import unittest
 from unittest import mock
 
-import pi_harness
-from impostazioni import SISTEMA
-from pi_harness import Harness, PiResult, PiSession
+from condominio import pi_harness
+from condominio.impostazioni import SISTEMA
+from condominio.pi_harness import Harness, PiResult, PiSession
 from tests.comune import tenant
 
 

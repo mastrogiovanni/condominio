@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-import dashboard
-import trascrizioni
+from condominio import dashboard
+from condominio import trascrizioni
 from tests.comune import registry, tenant
 
 ENTRIES = [
@@ -48,7 +48,7 @@ class FakeDashboard(dashboard.Dashboard):
         return {"id": user_id, "cambia_password": user_id in self.must_change} if user_id else None
 
     async def load_settings(self, user_id):
-        from impostazioni import UTENTE
+        from condominio.impostazioni import UTENTE
         return UTENTE.load(self.settings.get(user_id, {}))
 
     async def save_settings(self, user_id, values):
@@ -407,7 +407,7 @@ class IsolationTest(unittest.IsolatedAsyncioTestCase):
 class ExclusiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_stops_process_and_holds_lock(self):
         import asyncio
-        from pi_harness import SessionPool
+        from condominio.pi_harness import SessionPool
         pool = SessionPool(registry(tenant(1)))
         session = pool.get(1, "42")
         session.process = await asyncio.create_subprocess_exec("sleep", "30")
@@ -417,7 +417,7 @@ class ExclusiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.lock.locked())
 
     async def test_timeout_while_busy(self):
-        from pi_harness import SessionPool
+        from condominio.pi_harness import SessionPool
         pool = SessionPool(registry(tenant(1)))
         session = pool.get(1, "7")
         await session.lock.acquire()  # risposta in corso

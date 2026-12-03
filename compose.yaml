@@ -119,7 +119,7 @@ services:
       context: .
       target: admin
     restart: unless-stopped
-    user: "${CONDOMINIO_UID:-1000}:1000" # chi possiede .env (lo imposta ./start.sh); gruppo "node"
+    user: "${CONDOMINIO_UID:-1000}:1000" # chi possiede .env (lo imposta ./condominio); gruppo "node"
     environment:
       ENV_FILE: /config/.env
       HOME: /tmp

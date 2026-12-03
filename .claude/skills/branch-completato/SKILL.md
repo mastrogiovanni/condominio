@@ -35,7 +35,7 @@ git branch --show-current
 
 Lancia i test che riguardano i file modificati:
 
-- `bash tests/run.sh` se hai toccato `harness/`, `mcp/`, i servizi Python o `tests/`;
+- `bash scripts/test.sh` se hai toccato `harness/`, `src/` o `tests/`;
 - per sole modifiche a `web/`: `node --check` sugli script e
   `BOT_API_KEY=test uv run python -m unittest tests.test_dashboard`;
 - per sole modifiche alla documentazione: nessun test.

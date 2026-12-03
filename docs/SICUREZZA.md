@@ -53,7 +53,7 @@ Da sapere:
 | 3 | `security.py` `sanitize_input` | Lunghezza max (`MAX_MESSAGE_CHARS`), rimozione caratteri invisibili, neutralizzazione di `/…` e `!…` | Istruzioni nascoste, comandi Pi (`/skill:`, template) |
 | 4 | `pi_harness.py` `build_command` | `--no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files`, poi carica **solo** `guard.ts`, le skill in `harness/skills` e `harness/system.md` (con i recapiti di `documenti/contatti.md` al posto di `{{CONTATTI}}`); `--tools` con allowlist | Estensioni/skill/AGENTS.md esterni, tool bash/write/edit |
 | 5 | `pi_harness.py` `Harness.env` | Pi riceve solo `PATH`, `HOME`, `LANG`, `TZ` e le variabili in `PI_ENV_PASSTHROUGH`; config in `.pi-agent/`; `PI_OFFLINE=1`; cwd = `documenti/` | Fuga del token Telegram e di altre credenziali di sistema |
-| 5b | `pi_harness.py` `ensure_openrouter_zdr` | All'avvio scrive in `models.json` di Pi (`.pi-agent/`, in Docker `/data/pi-agent`) `providers.openrouter.compat.openRouterRouting = {"zdr": true, "data_collection": "deny"}`: ogni richiesta a OpenRouter porta il campo `provider` che ammette solo endpoint a conservazione zero (Zero Data Retention) che non raccolgono dati; se nessuno è disponibile OpenRouter rifiuta la richiesta. Il resto del file resta com'è. Vedi [../SECURITY.md](../SECURITY.md) | Conservazione dei messaggi dei condomini o loro uso per l'addestramento da parte dei fornitori del modello |
+| 5b | `pi_harness.py` `ensure_openrouter_zdr` | All'avvio scrive in `models.json` di Pi (`.pi-agent/`, in Docker `/data/pi-agent`) `providers.openrouter.compat.openRouterRouting = {"zdr": true, "data_collection": "deny"}`: ogni richiesta a OpenRouter porta il campo `provider` che ammette solo endpoint a conservazione zero (Zero Data Retention) che non raccolgono dati; se nessuno è disponibile OpenRouter rifiuta la richiesta. Il resto del file resta com'è. Vedi [../SECURITY.md](SECURITY.md) | Conservazione dei messaggi dei condomini o loro uso per l'addestramento da parte dei fornitori del modello |
 | 6 | `guard.ts` `tool_call` | Blocca qualsiasi strumento non in `ALLOWED_TOOLS` | Strumenti abilitati per errore |
 | 7 | `guard.ts` | `read` solo dentro `harness/skills`; `leggi_documento` solo dentro `documenti/`, solo `.md`/`.txt`; symlink risolti | Lettura di `.env`, chiavi SSH, codice, `/etc/...` |
 | 8 | `guard.ts` `input` / `tool_result` | Comandi `/` e `!` trasformati in testo; risultati troncati; documenti delimitati come dati | Prompt injection tramite comandi o documenti, contesti enormi |
@@ -117,7 +117,7 @@ Nient'altro: niente shell, scrittura, rete o lettura di altri file.
 3. Creare `harness/skills/<nome>/SKILL.md` (frontmatter `name` uguale al nome della cartella,
    `description` che dica quando usarla, procedura, cosa non fare, esempi).
 4. Aggiungere la riga nella tabella "Cosa puoi fare" di `harness/system.md`.
-5. Lanciare `./tests/run.sh`.
+5. Lanciare `./scripts/test.sh`.
 
 Per aggiungere uno **strumento** (es. aprire una segnalazione) registrarlo in `guard.ts`, aggiungerlo
 sia ad `ALLOWED_TOOLS` sia a `PI_TOOLS` in `pi_harness.py`, e valutare con attenzione cosa succede se viene
@@ -126,7 +126,7 @@ chiamato con input malevoli: il modello va considerato non fidato.
 ## Test
 
 ```bash
-./tests/run.sh   # test deterministici, nessuna chiamata al modello
+./scripts/test.sh   # test deterministici, nessuna chiamata al modello
 ```
 
 ## Impostazioni

@@ -1,5 +1,5 @@
 """Amministratori e impostazioni su un PostgreSQL vero (INTERVENTI_TEST_DATABASE_URL, lo imposta
-tests/run.sh): unicità dei numeri, interfaccia dell'admin, accessi, importazione da .env."""
+./scripts/test.sh): unicità dei numeri, interfaccia dell'admin, accessi, importazione da .env."""
 import asyncio
 import json
 import os
@@ -10,15 +10,15 @@ from unittest import mock
 import asyncpg
 from aiohttp.test_utils import TestClient, TestServer
 
-import admin
-import config
-import dashboard
-import documenti_redis
-import pi_harness
-import tenants
-import trascrizioni
-from impostazioni import SISTEMA, UTENTE
-from store import Store
+from condominio import admin
+from condominio import config
+from condominio import dashboard
+from condominio import documenti_redis
+from condominio import pi_harness
+from condominio import tenants
+from condominio import trascrizioni
+from condominio.impostazioni import SISTEMA, UTENTE
+from condominio.store import Store
 
 URL = os.getenv("INTERVENTI_TEST_DATABASE_URL")
 

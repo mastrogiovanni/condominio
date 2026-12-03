@@ -537,7 +537,7 @@
       el('b', { text: value }), el('span', { text: label }), icon(ic));
     const todo = all.find((x) => S.result.status[x.id] === 'err');
     const intro = {
-      admin: 'Queste impostazioni valgono per tutti gli amministratori e si applicano appena salvate (dominio e porte dopo ./restart.sh). Stanno nel file .env. I segreti già salvati non vengono '
+      admin: 'Queste impostazioni valgono per tutti gli amministratori e si applicano appena salvate (dominio e porte dopo ./condominio restart). Stanno nel file .env. I segreti già salvati non vengono '
         + 'mostrati: lascia vuoto un campo segreto per conservarlo.',
       user: 'Le modifiche si applicano appena salvate. I segreti già salvati non vengono mostrati: lascia vuoto un campo segreto per conservarlo.',
     }[S.mode];

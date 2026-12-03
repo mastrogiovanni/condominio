@@ -1,0 +1,208 @@
+#!/bin/bash
+# Assistente del Condominio: un solo comando per tutto.
+#
+#   ./condominio start              avvia il sistema (la prima volta crea .env)
+#   ./condominio stop               lo ferma (i dati restano)
+#   ./condominio restart            lo riavvia
+#   ./condominio status             servizi attivi e indirizzi
+#   ./condominio logs [servizio]    log in tempo reale
+#
+#   ./condominio demo start|stop|restart|status|logs   la demo, separata dal sistema
+#   ./condominio demo url           indirizzo pubblico della demo (tunnel ngrok)
+#   ./condominio demo reset         ferma la demo e ne CANCELLA i dati
+#
+#   ./condominio interventi start|stop|restart|status|logs   solo la gestione interventi
+#
+#   ./condominio test               esegue i test
+#   ./condominio dev <servizio>     un servizio senza Docker: core admin telegram whatsapp web email interventi
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+ENV_FILE="$ROOT/.env"
+cd "$ROOT"
+
+if [ -t 1 ]; then B=$'\e[1m'; N=$'\e[0m'; else B=; N=; fi
+die() { printf 'Errore: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "$SELF"; }
+address() { printf '  %-28s %s\n' "$1" "$B$2$N"; }
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || die "Docker non è installato: https://docs.docker.com/engine/install/"
+  docker compose version >/dev/null 2>&1 || die "Manca il plugin docker compose (v2): https://docs.docker.com/compose/install/"
+  docker info >/dev/null 2>&1 || die "Docker non risponde: è avviato? L'utente $(id -un) può usarlo (gruppo docker)?"
+}
+
+# Valore di una variabile: dall'ambiente, altrimenti da .env, altrimenti $2
+value() {
+  local v="${!1-}"
+  if [ -z "$v" ] && [ -f "$ENV_FILE" ]; then
+    v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1 | sed -E "s/^['\"]//; s/['\"][[:space:]]*$//")"
+  fi
+  printf '%s' "${v:-${2-}}"
+}
+
+wait_http() {
+  command -v curl >/dev/null 2>&1 || return 0
+  for _ in $(seq 1 60); do
+    curl -fsS -o /dev/null "$1" 2>/dev/null && return 0
+    sleep 0.5
+  done
+  printf 'Attenzione: %s non risponde ancora (vedi i log)\n' "$1" >&2
+}
+
+# --- Sistema e gestione interventi (compose.yaml, o i file in COMPOSE_FILE) ------------------------
+
+app() { docker compose --project-directory "$ROOT" "$@"; }
+
+# Come lo calcola docker compose: nome della cartella in minuscolo
+project() { value COMPOSE_PROJECT_NAME "$(basename "$ROOT")" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g'; }
+
+public_ready() { [ -n "$(value PUBLIC_HOST)" ] && [ -n "$(value ACME_EMAIL)" ]; }
+
+# Primo avvio: .env con una password del database casuale. Il resto si imposta nell'interfaccia dell'admin.
+prepare() {
+  if [ ! -f "$ENV_FILE" ]; then
+    if docker volume inspect "$(project)_db-data" >/dev/null 2>&1; then
+      die "manca .env ma il database esiste già: rimetti .env (o .env.bak), che contiene la sua password"
+    fi
+    (umask 077
+     printf '# Impostazioni dell'"'"'admin: si cambiano da http://127.0.0.1:8086/ oppure a mano\nPOSTGRES_PASSWORD=%s\n' \
+       "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" >"$ENV_FILE")
+    echo "Creato .env"
+  fi
+  mkdir -p "$ROOT/documenti"
+  CONDOMINIO_UID="$(stat -c %u "$ENV_FILE" 2>/dev/null || stat -f %u "$ENV_FILE")"
+  export CONDOMINIO_UID
+}
+
+app_addresses() {
+  address "Admin:" "http://127.0.0.1:$(value ADMIN_PORT 8086)/"
+  address "Dashboard amministratori:" "http://127.0.0.1:$(value DASHBOARD_PORT 8088)/"
+  if public_ready; then
+    address "Chat dei condomini:" "https://$(value PUBLIC_HOST)/c/<amministratore>/"
+  else
+    echo "  Chat non su internet: imposta dominio ed e-mail nell'admin, poi ./condominio restart"
+  fi
+}
+
+app_start() {
+  prepare
+  echo "Avvio (la prima volta servono alcuni minuti)…"
+  if public_ready; then
+    app up -d --build --remove-orphans
+  else
+    # Senza dominio niente Traefik (porte 80 e 443): il sistema funziona solo su questo computer
+    app up -d --build --remove-orphans $(app config --services | grep -vx traefik)
+  fi
+  wait_http "http://127.0.0.1:$(value ADMIN_PORT 8086)/login"
+  wait_http "http://127.0.0.1:$(value DASHBOARD_PORT 8088)/login"
+  app_addresses
+}
+
+app_stop() {
+  app --profile '*' down --remove-orphans
+}
+
+interventi_addresses() {
+  address "Amministrazione:" "http://127.0.0.1:$(value INTERVENTI_ADMIN_PORT 8092)/"
+  address "Amministratori (AC):" "http://127.0.0.1:$(value INTERVENTI_AC_PORT 8093)/"
+}
+
+interventi_start() {
+  prepare
+  app up -d --build interventi  # avvia anche ciò che gli serve: db, nats, admin
+  wait_http "http://127.0.0.1:$(value INTERVENTI_AC_PORT 8093)/"
+  interventi_addresses
+}
+
+interventi_stop() {
+  if [ -n "$(app ps -q --status running core)" ]; then
+    app stop interventi
+  else
+    app stop interventi admin nats db  # il resto del sistema è fermo: non servono più
+  fi
+}
+
+# --- Demo (compose.demo.yaml) ----------------------------------------------------------------------
+
+demo() {
+  # Compose pretende la chiave del modello anche per fermare: fuori da "start" basta un segnaposto
+  OPENROUTER_API_KEY="$(value OPENROUTER_API_KEY assente)" \
+    docker compose -p "$(value DEMO_PROJECT condominio-demo)" -f "$ROOT/compose.demo.yaml" --project-directory "$ROOT" --profile tunnel "$@"
+}
+
+# L'ultimo indirizzo annunciato da ngrok nei log; vuoto se il tunnel è fermo
+demo_url() {
+  [ -n "$(demo ps -q --status running tunnel)" ] || return 0
+  demo logs --no-color tunnel 2>/dev/null | grep 'msg="started tunnel"' | grep -o 'url=https://[^ "]*' \
+    | sed 's/^url=//' | tail -n 1 || true
+}
+
+demo_addresses() {
+  address "Chat:" "http://127.0.0.1:$(value DEMO_PORT 8090)/"
+  address "Dashboard:" "http://127.0.0.1:$(value DEMO_ADMIN_PORT 8098)/  (utente demo, password $(value DEMO_PASSWORD condominio-demo))"
+  [ -z "${1:-}" ] || address "Chat su internet:" "$1"
+}
+
+demo_start() {
+  local url=""
+  [ -n "$(value OPENROUTER_API_KEY)" ] || die "manca OPENROUTER_API_KEY (ambiente o .env)"
+  if [ -z "$(value NGROK_AUTHTOKEN)" ]; then
+    DEMO_TRUST_PROXY=false demo up -d --build --remove-orphans $(demo config --services | grep -vx tunnel)
+    wait_http "http://127.0.0.1:$(value DEMO_PORT 8090)/"
+    demo_addresses
+    echo "  Senza NGROK_AUTHTOKEN (ambiente o .env) la demo è solo su questo computer"
+    return
+  fi
+  # Dietro ngrok l'IP vero del visitatore arriva in X-Forwarded-For
+  DEMO_TRUST_PROXY=true demo up -d --build --remove-orphans
+  wait_http "http://127.0.0.1:$(value DEMO_PORT 8090)/"
+  echo "Attendo l'indirizzo del tunnel…"
+  for _ in $(seq 1 60); do
+    url="$(demo_url)"
+    [ -z "$url" ] || break
+    sleep 1
+  done
+  demo_addresses "$url"
+  [ -n "$url" ] || die "il tunnel non dà l'indirizzo: ./condominio demo logs tunnel"
+}
+
+# --- Comandi -----------------------------------------------------------------------------------------
+
+target=app
+case "${1:-}" in demo|interventi) target="$1"; shift ;; esac
+command="${1:-help}"
+[ $# -eq 0 ] || shift
+
+case "$target:$command" in
+  *:help|*:-h|*:--help) usage; exit 0 ;;
+  app:test) exec bash "$ROOT/scripts/test.sh" ;;
+  app:dev)
+    case "${1:-}" in
+      core|admin|interventi) exec uv run python -m "condominio.$1" ;;
+      telegram|whatsapp|web|email) exec uv run python -m "condominio.bot_$1" ;;
+      *) die "servizi: core admin telegram whatsapp web email interventi" ;;
+    esac ;;
+  *:start|*:stop|*:restart|*:status|*:logs|demo:url|demo:reset) need_docker ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+case "$target:$command" in
+  app:start|interventi:start|demo:start) "${target}_start" ;;
+  app:stop|interventi:stop) "${target}_stop" ;;
+  demo:stop) demo stop ;;
+  app:restart|interventi:restart) "${target}_stop"; "${target}_start" ;;
+  demo:restart) demo stop; demo_start ;;
+  app:status) app ps; app_addresses ;;
+  interventi:status) app ps interventi; interventi_addresses ;;
+  demo:status) demo ps; demo_addresses "$(demo_url)" ;;
+  app:logs) app logs -f --tail 100 "$@" ;;
+  interventi:logs) app logs -f --tail 100 interventi ;;
+  demo:logs) demo logs -f --tail 100 "$@" ;;
+  demo:url)
+    url="$(demo_url)"
+    [ -n "$url" ] || die "tunnel fermo o indirizzo non ancora pronto: ./condominio demo start"
+    echo "$url" ;;
+  demo:reset) demo down -v --remove-orphans ;;
+esac

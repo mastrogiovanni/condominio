@@ -1,6 +1,6 @@
 """Registro in memoria per i test: come tenants.Registry, senza database."""
-from impostazioni import SISTEMA, UTENTE
-from tenants import Registry, Tenant, items, phones
+from condominio.impostazioni import SISTEMA, UTENTE
+from condominio.tenants import Registry, Tenant, items, phones
 
 
 def tenant(user_id=1, username=None, phone_number_id="", attivo=True, **values) -> Tenant:

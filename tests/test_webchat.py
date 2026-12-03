@@ -7,7 +7,7 @@ import unittest
 
 from aiohttp.test_utils import TestClient, TestServer
 
-import webchat
+from condominio import webchat
 from tests.comune import registry, tenant
 
 

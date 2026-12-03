@@ -1,13 +1,13 @@
 """Gestione interventi (interventi/): workflow, scadenze delle manutenzioni, password, validazione e,
-con INTERVENTI_TEST_DATABASE_URL (PostgreSQL usa-e-getta, vedi tests/run.sh), le due API end-to-end:
+con INTERVENTI_TEST_DATABASE_URL (PostgreSQL usa-e-getta, vedi ./scripts/test.sh), le due API end-to-end:
 credenziali dall'admin, primo accesso, segnalazioni, fatture e separazione tra AC."""
 import os
 import unittest
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from interventi import auth, ricorrenze, workflow
-from interventi.web_common import Invalido, data_ora, importo, intero, testo
+from condominio.interventi import auth, ricorrenze, workflow
+from condominio.interventi.web_common import Invalido, data_ora, importo, intero, testo
 
 DB_URL = os.environ.get("INTERVENTI_TEST_DATABASE_URL")
 
@@ -129,7 +129,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         import asyncpg
         from aiohttp.test_utils import TestClient, TestServer
 
-        from interventi import ac, admin, db
+        from condominio.interventi import ac, admin, db
         conn = await asyncpg.connect(DB_URL)
         await conn.execute("DROP SCHEMA IF EXISTS interventi CASCADE")
         await conn.close()
@@ -195,7 +195,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
     async def test_admin_password(self):
         from aiohttp.test_utils import TestClient, TestServer
 
-        from interventi import admin
+        from condominio.interventi import admin
         c = TestClient(TestServer(admin.make_app(self.pool, password="segreto-lungo")))
         await c.start_server()
         self.clients.append(c)
@@ -207,7 +207,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
     async def test_behind_traefik(self):
         from aiohttp.test_utils import TestClient, TestServer
 
-        from interventi import admin
+        from condominio.interventi import admin
         proxy = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https",
                  "X-Forwarded-Prefix": "/interventi/admin"}
         # Senza password l'amministrazione non è mai servita a chi arriva da Traefik (pagina compresa)
@@ -317,7 +317,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call(b, "GET", f"/api/segnalazioni/{sb['id']}"))["numero"], 1)
 
     async def test_routine(self):
-        from interventi import db
+        from condominio.interventi import db
         c = await self.new_ac()
         cond = await self.call(c, "POST", "/api/condomini", {"nome": "Via Roma 12"}, status=201)
         op = await self.call(c, "POST", "/api/operai", {"nome": "Luigi"}, status=201)

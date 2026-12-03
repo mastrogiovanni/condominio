@@ -1,6 +1,6 @@
 # Demo del prodotto: solo la chat web, con documenti e guide (skill) fittizi in demo/.
 #
-#   docker compose -f compose.demo.yaml up -d --build
+#   ./condominio demo start
 #   chat:  http://127.0.0.1:8090/   accesso libero, senza codice
 #   dashboard: http://127.0.0.1:8098/   utente "demo", password "condominio-demo" (DEMO_PASSWORD)
 #
@@ -15,12 +15,12 @@
 # del portale, token dei bot...) NON arrivano ai container: qui non c'è env_file.
 #
 # Progetto separato ("condominio-demo"): container e volumi non si mescolano con quelli di compose.yaml.
-# Per ripartire da zero (conversazioni cancellate): docker compose -f compose.demo.yaml down -v
+# Per ripartire da zero (conversazioni cancellate): ./condominio demo reset
 #
 # Pubblicazione su internet con un tunnel ngrok (solo la chat; l'admin resta locale):
-#   demo/demo.sh start      avvia tutto, tunnel compreso, e stampa l'indirizzo pubblico
-#   demo/url.sh             l'indirizzo pubblico della demo
-#   demo/demo.sh stop       ferma tutto
+#   ./condominio demo start     avvia tutto, tunnel compreso, e stampa l'indirizzo pubblico
+#   ./condominio demo url             l'indirizzo pubblico della demo
+#   ./condominio demo stop       ferma tutto
 # Profilo "tunnel": serve NGROK_AUTHTOKEN (account ngrok, anche gratuito). Senza NGROK_URL ngrok usa
 # il dominio di sviluppo dell'account (es. https://<nome>.ngrok-free.app, fisso); con NGROK_URL
 # un dominio riservato nel pannello di ngrok.
@@ -60,7 +60,7 @@ services:
     build:
       context: .
       target: admin
-    command: ["/app/.venv/bin/python", "admin.py", "seed", "--username", "demo"]
+    command: ["/app/.venv/bin/python", "-m", "condominio.admin", "seed", "--username", "demo"]
     environment:
       DATABASE_URL: postgresql://condominio:condominio-demo@db:5432/condominio
       SEED_NOME: Amministratore della demo
@@ -130,7 +130,7 @@ services:
     environment:
       NATS_URL: nats://nats:4222
       DATABASE_URL: postgresql://condominio:condominio-demo@db:5432/condominio
-      # Dietro ngrok l'IP del visitatore è in X-Forwarded-For (lo imposta demo/demo.sh)
+      # Dietro ngrok l'IP del visitatore è in X-Forwarded-For (lo imposta ./condominio demo start)
       WEBCHAT_TRUST_PROXY: ${DEMO_TRUST_PROXY:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
@@ -149,7 +149,7 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # Tunnel ngrok -> chat web; demo/url.sh legge l'indirizzo dai log ("started tunnel ... url=")
+  # Tunnel ngrok -> chat web; ./condominio demo url legge l'indirizzo dai log ("started tunnel ... url=")
   tunnel:
     image: ngrok/ngrok:3.39.13-alpine
     profiles: ["tunnel"]
@@ -159,7 +159,7 @@ services:
       http http://web:8081 --log stdout --log-format logfmt
       ${NGROK_URL:+--url=${NGROK_URL:-}}
     environment:
-      # Controllato da demo/demo.sh: qui non si può pretendere, servirebbe anche senza il profilo
+      # Controllato da ./condominio demo: qui non si può pretendere, servirebbe anche senza il profilo
       NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
     depends_on:
       - web

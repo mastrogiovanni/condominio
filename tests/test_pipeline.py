@@ -6,13 +6,13 @@ from unittest import mock
 
 from telegram.error import Forbidden, InvalidToken, NetworkError, TimedOut
 
-import bot_telegram
-import bot_whatsapp
-import core
-from bus import Inbound, Outbound, make_reply_to, parse_reply_to
-from channel import Channel, NotReady, PermanentDeliveryError
-from pi_harness import PiResult
-from store import FINAL
+from condominio import bot_telegram
+from condominio import bot_whatsapp
+from condominio import core
+from condominio.bus import Inbound, Outbound, make_reply_to, parse_reply_to
+from condominio.channel import Channel, NotReady, PermanentDeliveryError
+from condominio.pi_harness import PiResult
+from condominio.store import FINAL
 from tests.comune import registry, tenant
 
 
@@ -342,7 +342,7 @@ class TestChannel(unittest.IsolatedAsyncioTestCase):
     async def test_submit_until_done(self):
         bus = FakeBus()
         bus.fail_publish = 2
-        with mock.patch("channel.asyncio.sleep", mock.AsyncMock()):
+        with mock.patch("condominio.channel.asyncio.sleep", mock.AsyncMock()):
             self.assertTrue(await EchoChannel(bus).submit_until_done(inbound()))
         self.assertEqual(len(bus.inbound), 1)
 

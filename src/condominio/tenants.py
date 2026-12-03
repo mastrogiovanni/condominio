@@ -1,0 +1,435 @@
+"""Amministratori e impostazioni: nel database, con una copia in memoria in ogni servizio.
+
+    gestione.sistema        stato interno (a chi vanno i dati precedenti al multi-amministratore)
+    gestione.impostazioni   impostazioni di ogni amministratore (impostazioni.UTENTE), per user_id
+    gestione.linee          numero WhatsApp riservato a un amministratore (Phone Number ID)
+    gestione.numeri         numeri e ID di chi scrive sulle linee comuni -> user_id (uno solo)
+    interventi.amministratori   gli account: il loro id è lo user_id (interventi/accounts.py)
+
+Le impostazioni dell'admin (impostazioni.SISTEMA) NON sono qui: stanno in .env (config.py).
+
+Chi usa una configurazione la chiede al `Registry` indicando lo user_id. Il registro la tiene in
+memoria e la rilegge quando cambia (NOTIFY di PostgreSQL o nuovo .env) e comunque ogni REFRESH secondi, quindi una
+modifica vale subito e un database momentaneamente giù non ferma i canali.
+
+Di chi è un messaggio:
+  linea riservata (bot Telegram o numero WhatsApp di un amministratore) -> quell'amministratore
+  linea comune -> l'amministratore che ha elencato il numero (o l'ID Telegram) di chi scrive
+"""
+import asyncio
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable
+
+import asyncpg
+
+from condominio import config
+from condominio.config import flag, set_log_level
+from condominio.impostazioni import SISTEMA, UTENTE, field_error
+from condominio.interventi import accounts
+
+log = logging.getLogger("condominio.tenants")
+
+CHECK = 2             # secondi: controllo di .env
+REFRESH = 30          # secondi: rilettura anche senza NOTIFY
+CONNECT_DELAY = 2
+NOTIFY_CHANNEL = "gestione"
+# Stato interno, nel database perché riguarda i suoi dati
+LEGACY_OWNER = "LEGACY_OWNER"   # user_id a cui vanno i dati precedenti al multi-amministratore
+
+SCHEMA = accounts.SCHEMA + """
+CREATE SCHEMA IF NOT EXISTS gestione;
+
+CREATE TABLE IF NOT EXISTS gestione.sistema (
+    chiave TEXT PRIMARY KEY,
+    valore TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gestione.impostazioni (
+    user_id BIGINT NOT NULL REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    chiave  TEXT NOT NULL,
+    valore  TEXT NOT NULL,
+    PRIMARY KEY (user_id, chiave)
+);
+
+CREATE TABLE IF NOT EXISTS gestione.linee (
+    user_id         BIGINT PRIMARY KEY REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    phone_number_id TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS gestione.numeri (
+    canale  TEXT NOT NULL CHECK (canale IN ('whatsapp', 'telegram')),
+    numero  TEXT NOT NULL,
+    user_id BIGINT NOT NULL REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    PRIMARY KEY (canale, numero)
+);
+CREATE INDEX IF NOT EXISTS numeri_user ON gestione.numeri (user_id);
+"""
+
+
+class Conflitto(ValueError):
+    """Valore già usato da un altro amministratore."""
+
+    def __init__(self, key: str, message: str):
+        super().__init__(message)
+        self.key = key
+
+
+def items(value: str | None) -> list[str]:
+    return [i.strip() for i in (value or "").split(",") if i.strip()]
+
+
+def phones(value: str | None) -> set[str]:
+    return {d for d in (re.sub(r"\D", "", i) for i in items(value)) if d}
+
+
+@dataclass
+class Tenant:
+    id: int
+    username: str
+    nome: str
+    attivo: bool
+    values: dict[str, str] = field(default_factory=dict)
+    phone_number_id: str = ""
+
+    def get(self, key: str) -> str:
+        return self.values.get(key) or ""
+
+    def flag(self, key: str) -> bool:
+        return self.attivo and flag(self.values.get(key))
+
+    @property
+    def telegram_token(self) -> str:
+        """Token del bot riservato, se c'è ed è acceso."""
+        return self.get("BOT_API_KEY") if self.flag("TELEGRAM_ENABLED") else ""
+
+    def __repr__(self) -> str:  # mai le impostazioni (segreti) nei log
+        return f"Tenant({self.id}, {self.username!r})"
+
+
+# --- Scrittura -----------------------------------------------------------------------------------
+
+async def ensure_schema(conn) -> None:
+    async with conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('interventi.schema'))")
+        await conn.execute(SCHEMA)
+
+
+async def notify(conn) -> None:
+    await conn.execute(f"NOTIFY {NOTIFY_CHANNEL}")
+
+
+async def _lock(conn) -> None:
+    """Una modifica alla volta: i controlli di unicità riguardano più righe."""
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('gestione.modifica'))")
+
+
+def load_system() -> dict[str, str]:
+    """Le impostazioni dell'admin, da .env. Un valore scritto male a mano si ignora (vale il predefinito)."""
+    out = {}
+    for k, v in config.read_system().items():
+        f = SISTEMA.fields.get(k)
+        if f is None or k not in SISTEMA.keys or not v:
+            continue
+        if err := field_error(f, v):
+            log.warning(".env: %s ignorata (%s)", k, err)
+            continue
+        out[k] = v
+    return out
+
+
+async def load_state(conn) -> dict[str, str]:
+    return {r["chiave"]: r["valore"] for r in await conn.fetch("SELECT chiave, valore FROM gestione.sistema")}
+
+
+async def set_state(conn, values: dict[str, str]) -> None:
+    await conn.executemany("INSERT INTO gestione.sistema VALUES ($1, $2) ON CONFLICT (chiave) "
+                           "DO UPDATE SET valore = excluded.valore", list(values.items()))
+    await notify(conn)
+
+
+async def load_user(conn, user_id: int) -> dict[str, str]:
+    return {r["chiave"]: r["valore"] for r in await conn.fetch(
+        "SELECT chiave, valore FROM gestione.impostazioni WHERE user_id = $1", user_id)}
+
+
+async def resync(conn, system: dict[str, str] | None = None) -> None:
+    """Ricalcola i numeri di tutti: con un altro collegamento WhatsApp cambia chi è sulla linea comune."""
+    async with conn.transaction():
+        await _lock(conn)
+        await conn.execute("DELETE FROM gestione.numeri")  # nessun conflitto tra valori vecchi e nuovi
+        for r in await conn.fetch("SELECT id FROM interventi.amministratori ORDER BY id"):
+            try:
+                async with conn.transaction():
+                    await sync_numbers(conn, r["id"], system)
+            except Conflitto as e:
+                # Chi è arrivato prima tiene il numero; l'altro lo vede quando salva
+                log.error("Numeri dell'amministratore %s non attivi: %s", r["id"], e)
+        await notify(conn)
+
+
+async def set_system(conn, values: dict[str, str]) -> None:
+    """Scrive in .env le impostazioni dell'admin (solo dal processo dell'admin) e avvisa i servizi."""
+    async with conn.transaction():
+        await _lock(conn)
+        before = load_system()
+        after = {k: v for k, v in {**before, **values}.items() if v not in (None, "")}
+        if after.get("WHATSAPP_PROVIDER") != before.get("WHATSAPP_PROVIDER"):
+            await resync(conn, after)
+        config.write_env(values)
+        await notify(conn)
+
+
+async def check_system(conn, values: dict[str, str]) -> None:
+    username = values.get("WEBCHAT_DEFAULT_USER")
+    if username and not await conn.fetchval("SELECT 1 FROM interventi.amministratori WHERE username = $1", username):
+        raise Conflitto("WEBCHAT_DEFAULT_USER", "Nessun amministratore con questo nome utente")
+    token = values.get("BOT_API_KEY")
+    if token and await conn.fetchval("SELECT 1 FROM gestione.impostazioni WHERE chiave = 'BOT_API_KEY' AND valore = $1",
+                                     token):
+        raise Conflitto("BOT_API_KEY", "Questo bot è già usato da un amministratore")
+    line = values.get("WHATSAPP_PHONE_NUMBER_ID")
+    if line and await conn.fetchval("SELECT 1 FROM gestione.linee WHERE phone_number_id = $1", line):
+        raise Conflitto("WHATSAPP_PHONE_NUMBER_ID", "Questo numero è riservato a un amministratore")
+
+
+async def save_user(conn, user_id: int, values: dict[str, str]) -> None:
+    """Impostazioni di un amministratore. Conflitto se usa un numero o un bot di un altro."""
+    async with conn.transaction():
+        await _lock(conn)
+        token = values.get("BOT_API_KEY")
+        if token and (await conn.fetchval("SELECT 1 FROM gestione.impostazioni WHERE chiave = 'BOT_API_KEY' "
+                                          "AND valore = $1 AND user_id <> $2", token, user_id)
+                      or load_system().get("BOT_API_KEY") == token):
+            raise Conflitto("BOT_API_KEY", "Questo bot è già usato: crea un bot solo tuo con @BotFather")
+        await conn.execute("DELETE FROM gestione.impostazioni WHERE user_id = $1", user_id)
+        await conn.executemany("INSERT INTO gestione.impostazioni (user_id, chiave, valore) VALUES ($1, $2, $3)",
+                               [(user_id, k, str(v)) for k, v in values.items() if k in UTENTE.keys and v])
+        await sync_numbers(conn, user_id)
+        await notify(conn)
+
+
+async def set_line(conn, user_id: int, phone_number_id: str) -> None:
+    """Numero WhatsApp riservato a un amministratore (vuoto = usa quello comune)."""
+    async with conn.transaction():
+        await _lock(conn)
+        await conn.execute("DELETE FROM gestione.linee WHERE user_id = $1", user_id)
+        if phone_number_id:
+            if load_system().get("WHATSAPP_PHONE_NUMBER_ID") == phone_number_id:
+                raise Conflitto("phone_number_id", "È il numero comune: lascia vuoto per usarlo")
+            try:
+                async with conn.transaction():
+                    await conn.execute("INSERT INTO gestione.linee VALUES ($1, $2)", user_id, phone_number_id)
+            except asyncpg.UniqueViolationError:
+                raise Conflitto("phone_number_id", "Questo Phone Number ID è già di un altro amministratore") from None
+        await sync_numbers(conn, user_id)
+        await notify(conn)
+
+
+async def sync_numbers(conn, user_id: int, system: dict[str, str] | None = None) -> None:
+    """Ricalcola i numeri dell'amministratore sulle linee comuni (dentro una transazione)."""
+    await conn.execute("DELETE FROM gestione.numeri WHERE user_id = $1", user_id)
+    if not await conn.fetchval("SELECT attivo FROM interventi.amministratori WHERE id = $1", user_id):
+        return
+    values = await load_user(conn, user_id)
+    system = SISTEMA.load(load_system() if system is None else system)
+    wanted: list[tuple[str, str, str]] = []
+    reserved = system["WHATSAPP_PROVIDER"] == "cloud" and await conn.fetchval(
+        "SELECT 1 FROM gestione.linee WHERE user_id = $1", user_id)
+    if flag(values.get("WHATSAPP_ENABLED")) and not reserved:
+        wanted += [("whatsapp", n, "WHATSAPP_ALLOWED_SENDERS") for n in phones(values.get("WHATSAPP_ALLOWED_SENDERS"))]
+    if flag(values.get("TELEGRAM_ENABLED")) and not values.get("BOT_API_KEY"):
+        for key in ("ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS"):
+            wanted += [("telegram", n, key) for n in items(values.get(key))]
+    for canale, numero, key in wanted:
+        owner = await conn.fetchval(
+            "INSERT INTO gestione.numeri (canale, numero, user_id) VALUES ($1, $2, $3) "
+            "ON CONFLICT (canale, numero) DO UPDATE SET user_id = gestione.numeri.user_id RETURNING user_id",
+            canale, numero, user_id)
+        if owner != user_id:  # non si dice di chi è: chi chiede può essere un altro amministratore
+            raise Conflitto(key, f"{numero} è già associato a un altro amministratore")
+
+
+# --- Lettura -------------------------------------------------------------------------------------
+
+class Registry:
+    """Copia in memoria di amministratori e impostazioni, sempre aggiornata.
+
+    `keys`, se indicato, limita le impostazioni degli amministratori e del sistema lette dal servizio:
+    ogni bot tiene in memoria solo quelle del proprio canale."""
+
+    def __init__(self, keys: set[str] | None = None):
+        self.keys = keys
+        self.url = ""
+        self.pool: asyncpg.Pool | None = None
+        self.system: dict[str, str] = SISTEMA.load({})
+        self.legacy_owner: int | None = None
+        self.tenants: dict[int, Tenant] = {}
+        self.numbers: dict[tuple[str, str], int] = {}
+        self.on_change: list[Callable[[], Awaitable[None] | None]] = []
+        self._task: asyncio.Task | None = None
+        self._wake = asyncio.Event()
+        self._listener = None
+        self._version = None
+
+    # --- Ciclo di vita ------------------------------------------------------------------
+
+    async def connect(self, url: str) -> None:
+        """Si collega ritentando finché il database non risponde, poi resta aggiornato da solo."""
+        if not url:
+            raise RuntimeError("database non configurato: aprire l'interfaccia dell'admin")
+        self.url = url
+        while self.pool is None:
+            try:
+                self.pool = await asyncpg.create_pool(url, min_size=1, max_size=4)
+            except (OSError, asyncpg.PostgresError) as e:
+                log.warning("Database non raggiungibile (%s): nuovo tentativo tra %ss", e, CONNECT_DELAY)
+                await asyncio.sleep(CONNECT_DELAY)
+        async with self.pool.acquire() as conn:
+            await ensure_schema(conn)
+        await self._listen()
+        await self.refresh()
+        self._task = asyncio.create_task(self._follow())
+
+    async def close(self) -> None:
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        if self._listener is not None and not self._listener.is_closed():
+            await self._listener.close()
+        if self.pool is not None:
+            try:
+                await asyncio.wait_for(self.pool.close(), 5)
+            except asyncio.TimeoutError:
+                self.pool.terminate()
+
+    async def _listen(self) -> None:
+        """Connessione dedicata alle notifiche. Se cade resta la rilettura periodica, che la riapre."""
+        if self._listener is not None and not self._listener.is_closed():
+            return
+        self._listener = await asyncpg.connect(self.url)
+        await self._listener.add_listener(NOTIFY_CHANNEL, lambda *_: self._wake.set())
+
+    async def _follow(self) -> None:
+        loop = asyncio.get_running_loop()
+        due = loop.time() + REFRESH
+        while True:
+            try:
+                await asyncio.wait_for(self._wake.wait(), CHECK)
+            except asyncio.TimeoutError:
+                if loop.time() < due and config.system_version() == self._version:
+                    continue
+            self._wake.clear()
+            due = loop.time() + REFRESH
+            try:
+                await self._listen()
+                await self.refresh()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - si continua con i valori in memoria
+                log.warning("Impostazioni non rilette (%s): restano quelle in memoria", e)
+                await asyncio.sleep(CONNECT_DELAY)
+
+    async def refresh(self) -> None:
+        version, system = config.system_version(), load_system()
+        async with self.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            state = await load_state(conn)
+            people = await conn.fetch("SELECT id, username, nome, attivo FROM interventi.amministratori")
+            rows = await conn.fetch(
+                "SELECT user_id, chiave, valore FROM gestione.impostazioni WHERE $1::text[] IS NULL OR chiave = ANY($1)",
+                None if self.keys is None else list(self.keys))
+            lines = {r["user_id"]: r["phone_number_id"] for r in await conn.fetch("SELECT * FROM gestione.linee")}
+            numbers = {(r["canale"], r["numero"]): r["user_id"] for r in await conn.fetch("SELECT * FROM gestione.numeri")}
+        values: dict[int, dict[str, str]] = {}
+        for r in rows:
+            values.setdefault(r["user_id"], {})[r["chiave"]] = r["valore"]
+        tenants = {p["id"]: Tenant(p["id"], p["username"], p["nome"], p["attivo"],
+                                   UTENTE.load(values.get(p["id"], {})), lines.get(p["id"], "")) for p in people}
+        owner = int(state[LEGACY_OWNER]) if str(state.get(LEGACY_OWNER, "")).isdigit() else None
+        loaded = SISTEMA.load({k: v for k, v in system.items() if self.keys is None or k in self.keys
+                               or k in ("LOG_LEVEL",)})
+        self._version = version
+        state = (loaded, tenants, numbers, owner)
+        if state == (self.system, self.tenants, self.numbers, self.legacy_owner):
+            return
+        self.system, self.tenants, self.numbers, self.legacy_owner = state
+        set_log_level(self.system.get("LOG_LEVEL"))
+        for callback in self.on_change:
+            try:
+                result = callback()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                log.exception("Errore nell'applicare le nuove impostazioni")
+
+    # --- Ricerca -------------------------------------------------------------------------
+
+    def get(self, user_id: int | None) -> Tenant | None:
+        """L'amministratore attivo con questo id (0 = mittente non riconosciuto: nessuno). None = messaggi in coda prima del passaggio a più
+        amministratori: sono di chi ha ereditato i dati precedenti."""
+        tenant = self.tenants.get(self.legacy_owner if user_id is None else user_id)
+        return tenant if tenant is not None and tenant.attivo else None
+
+    def active(self) -> list[Tenant]:
+        return [t for t in self.tenants.values() if t.attivo]
+
+    def by_username(self, username: str) -> Tenant | None:
+        return next((t for t in self.active() if t.username == username), None)
+
+    def owner_of_number(self, canale: str, numero: str) -> Tenant | None:
+        user_id = self.numbers.get((canale, numero))
+        return None if user_id is None else self.get(user_id)
+
+    def system_flag(self, key: str) -> bool:
+        return flag(self.system.get(key))
+
+    @property
+    def secrets(self) -> list[str]:
+        """Tutti i segreti in memoria (filtro delle risposte, security.OutputFilter)."""
+        out = [self.system.get(k) for k in SISTEMA.secret_keys]
+        for t in self.tenants.values():
+            out += [t.values.get(k) for k in UTENTE.secret_keys]
+        return [v for v in out if v]
+
+    # --- WhatsApp ------------------------------------------------------------------------
+
+    @property
+    def whatsapp_cloud(self) -> bool:
+        return self.system.get("WHATSAPP_PROVIDER") == "cloud"
+
+    def whatsapp_line(self, tenant: Tenant | None) -> str:
+        """Phone Number ID da cui scrive l'amministratore: il suo, altrimenti quello comune."""
+        reserved = tenant.phone_number_id if tenant is not None else ""
+        return reserved or self.system.get("WHATSAPP_PHONE_NUMBER_ID") or ""
+
+    def whatsapp_lines(self) -> set[str]:
+        """Phone Number ID da accettare nel webhook."""
+        ids = {t.phone_number_id for t in self.active() if t.phone_number_id}
+        return {i for i in ids | {self.system.get("WHATSAPP_PHONE_NUMBER_ID") or ""} if i}
+
+    def whatsapp_route(self, sender: str, phone_number_id: str | None) -> tuple[Tenant | None, bool]:
+        """(amministratore, autorizzato) per un messaggio WhatsApp."""
+        if phone_number_id and phone_number_id != self.system.get("WHATSAPP_PHONE_NUMBER_ID"):
+            tenant = next((t for t in self.active() if t.phone_number_id == phone_number_id), None)
+            if tenant is None:
+                return None, False
+            raw = tenant.get("WHATSAPP_ALLOWED_SENDERS").strip()
+            return tenant, tenant.flag("WHATSAPP_ENABLED") and (raw == "*" or sender in phones(raw))
+        tenant = self.owner_of_number("whatsapp", sender)
+        return tenant, tenant is not None and tenant.flag("WHATSAPP_ENABLED")
+
+    # --- Telegram ------------------------------------------------------------------------
+
+    def telegram_route(self, bot_owner: int | None, user_id: int | None, chat_id: int) -> tuple[Tenant | None, bool]:
+        """(amministratore, autorizzato): `bot_owner` è il proprietario del bot, None per quello comune."""
+        if bot_owner is not None:
+            tenant = self.get(bot_owner)
+            if tenant is None:
+                return None, False
+            users, chats = items(tenant.get("ALLOWED_USER_IDS")), items(tenant.get("ALLOWED_CHAT_IDS"))
+            ok = (not users and not chats) or str(user_id) in users or str(chat_id) in chats
+            return tenant, ok and tenant.flag("TELEGRAM_ENABLED")
+        # In un gruppo conta prima il gruppo: chi scrive può abitare anche altrove
+        tenant = self.owner_of_number("telegram", str(chat_id)) or self.owner_of_number("telegram", str(user_id))
+        return tenant, tenant is not None and tenant.flag("TELEGRAM_ENABLED")

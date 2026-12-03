@@ -81,7 +81,7 @@ Se i messaggi non arrivano pur con il webhook verificato, iscrivi l'app all'acco
 
 Le modifiche valgono appena salvate. Nell'interfaccia dell'admin (Stato e QR)
 compaiono numero e nome verificato, oppure l'errore restituito da Meta (token scaduto, ID errato…).
-Senza Docker (`./run.sh whatsapp`) il webhook ascolta su `:8082`: per le prove esponilo con un tunnel
+Senza Docker (`./condominio dev whatsapp`) il webhook ascolta su `:8082`: per le prove esponilo con un tunnel
 HTTPS (es. `cloudflared tunnel --url http://localhost:8082`) e usa quell'URL nel portale.
 
 ## 3. Opt-in e opt-out

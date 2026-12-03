@@ -1,40 +1,16 @@
 # Allowlist: nell'immagine entra solo ciò che è elencato qui sotto.
-# Restano fuori .env, email.toml, mcp/.env, credentials_backup.env, .pi-agent e documenti/ (montata a runtime).
+# Restano fuori .env, email.toml, src/mcp/.env, credentials_backup.env, .pi-agent e documenti/ (montata a runtime).
 *
 !pyproject.toml
 !uv.lock
-!config.py
-!impostazioni.py
-!tenants.py
-!admin.py
-!documenti_redis.py
-!bus.py
-!channel.py
-!core.py
-!pi_harness.py
-!trascrizioni.py
-!bot_telegram.py
-!bot_whatsapp.py
-!bot_web.py
-!bot_email.py
-!mail_drafts.py
-!draft_email.py
-!security.py
-!store.py
-!whatsapp.py
-!whatsapp_cloud.py
-!whatsapp_consent.py
-!dashboard.py
-!webchat.py
 !web
 !webchat
-!interventi
+!src/condominio
 !harness
 !whatsapp-bridge/package.json
 !whatsapp-bridge/package-lock.json
 !whatsapp-bridge/bridge.js
-!mcp/pyproject.toml
-!mcp/uv.lock
-!mcp/README.md
-!mcp/src
+!src/mcp/pyproject.toml
+!src/mcp/uv.lock
+!src/mcp/src
 **/__pycache__

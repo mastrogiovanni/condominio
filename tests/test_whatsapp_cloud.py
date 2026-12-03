@@ -10,12 +10,12 @@ from unittest import mock
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-import bot_whatsapp
-import whatsapp_cloud
-from bus import Outbound
-from channel import PermanentDeliveryError
+from condominio import bot_whatsapp
+from condominio import whatsapp_cloud
+from condominio.bus import Outbound
+from condominio.channel import PermanentDeliveryError
 from tests.comune import registry, tenant
-from whatsapp_consent import MSG_ACCEPTED, MSG_STOPPED, ConsentPolicy, ConsentStore
+from condominio.whatsapp_consent import MSG_ACCEPTED, MSG_STOPPED, ConsentPolicy, ConsentStore
 
 SECRET = "app-secret"
 
