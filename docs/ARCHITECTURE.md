@@ -397,8 +397,8 @@ docker compose exec email /app/.venv/bin/python draft_email.py --to a@example.co
 
 | Service | Image | Notes |
 |---|---|---|
-| `nats` | `nats:2.11-alpine` | `-js -sd /data`, volume `nats-data`, monitoring on 8222 (healthcheck only), no published ports |
-| `db` | `postgres:17-alpine` | volume `db-data`, reachable only from the core |
+| `nats` | `nats:2.14.10-alpine` | `-js -sd /data`, volume `nats-data`, monitoring on 8222 (healthcheck only), no published ports |
+| `db` | `postgres:17.12-alpine` | volume `db-data`, reachable only from the core |
 | `redis` | `redis:7.4-alpine` | AOF persistence (`appendfsync everysec`) plus snapshots, volume `redis-data`, only on the internal `documenti` network shared with the core, no published ports |
 | `traefik` | `traefik:v3.3` | ports 80/443, HTTP→HTTPS redirect, ACME HTTP challenge, routes by Docker labels |
 
