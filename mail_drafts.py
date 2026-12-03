@@ -10,10 +10,8 @@ cartella Bozze un messaggio con lo stesso Message-ID, così una richiesta ricons
 import hashlib
 import imaplib
 import logging
-import os
 import re
 import time
-import tomllib
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formatdate, parseaddr
@@ -22,7 +20,6 @@ from bus import EmailDraft
 
 log = logging.getLogger("condominio.email")
 
-DEFAULT_CONFIG = "email.toml"
 DEFAULT_DRAFTS = "Drafts"
 # Nomi comuni della cartella Bozze, se il server non la indica con l'attributo \Drafts (RFC 6154)
 DRAFTS_CANDIDATES = ("Drafts", "INBOX.Drafts", "Bozze", "INBOX.Bozze", "Draft")
@@ -46,38 +43,19 @@ class ImapConfig:
         return f"ImapConfig(host={self.host!r}, port={self.port}, username={self.username!r})"
 
 
-def load_config(path: str | None = None) -> ImapConfig:
-    """Legge il file di configurazione (TOML, vedi email.example.toml).
-
-    Percorso: argomento, oppure EMAIL_CONFIG, oppure email.toml nella cartella corrente.
-    """
-    path = path or os.getenv("EMAIL_CONFIG") or DEFAULT_CONFIG
-    try:
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
-    except FileNotFoundError:
-        raise ConfigError(f"file di configurazione {path} non trovato (copiare email.example.toml)") from None
-    except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f"{path}: {e}") from None
-    imap = data.get("imap") or {}
-    draft = data.get("draft") or {}
-    missing = [k for k in ("host", "username", "password") if not str(imap.get(k, "")).strip()]
+def config_from_settings(get) -> ImapConfig:
+    """Casella di un amministratore dalle sue impostazioni; `get("email.host")` ne legge una."""
+    missing = [k for k in ("email.host", "email.username", "email.password") if not (get(k) or "").strip()]
     if missing:
-        raise ConfigError(f"{path}: mancano in [imap]: {', '.join(missing)}")
+        raise ConfigError("mancano: " + ", ".join(missing))
     try:
-        port = int(imap.get("port", 993))
-        timeout = float(imap.get("timeout", 30))
-    except (TypeError, ValueError):
-        raise ConfigError(f"{path}: port e timeout devono essere numeri") from None
-    return ImapConfig(
-        host=str(imap["host"]).strip(),
-        port=port,
-        username=str(imap["username"]).strip(),
-        password=str(imap["password"]),
-        sender=str(draft.get("from") or imap["username"]).strip(),
-        drafts_folder=str(imap.get("drafts_folder", "")).strip(),
-        timeout=timeout,
-    )
+        port, timeout = int(get("email.port") or 993), float(get("email.timeout") or 30)
+    except ValueError:
+        raise ConfigError("porta e attesa massima devono essere numeri") from None
+    username = get("email.username").strip()
+    return ImapConfig(host=get("email.host").strip(), port=port, username=username, password=get("email.password"),
+                      sender=(get("email.from") or username).strip(),
+                      drafts_folder=(get("email.drafts_folder") or "").strip(), timeout=timeout)
 
 
 # ---------------------------------------------------------------------------

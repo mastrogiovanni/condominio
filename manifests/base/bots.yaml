@@ -1,5 +1,4 @@
-# Bot dei canali: ricevono dal Secret condominio-env (creato da .env) solo le variabili del
-# proprio canale (niente chiavi LLM né credenziali CedHouse). Con il canale spento restano fermi senza errori.
+# Bot dei canali: le impostazioni sono nel database, ognuno legge quelle del proprio canale.
 # ATTENZIONE: non tenerli accesi insieme allo stack docker compose (stesso account Telegram/WhatsApp).
 apiVersion: apps/v1
 kind: Deployment
@@ -27,30 +26,11 @@ spec:
           image: condominio-telegram:kind
           imagePullPolicy: Never
           env:
-            - name: TELEGRAM_ENABLED
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: TELEGRAM_ENABLED
-                  optional: true
-            - name: BOT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: BOT_API_KEY
-                  optional: true
-            - name: ALLOWED_USER_IDS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: ALLOWED_USER_IDS
-                  optional: true
-            - name: ALLOWED_CHAT_IDS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: ALLOWED_CHAT_IDS
-                  optional: true
+                  name: condominio-endpoints
+                  key: DATABASE_URL
             - name: LOG_LEVEL
               valueFrom:
                 secretKeyRef:
@@ -62,10 +42,19 @@ spec:
                 secretKeyRef:
                   name: condominio-endpoints
                   key: NATS_URL
+          volumeMounts:
+            - name: sistema
+              mountPath: /data/sistema
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: sistema
+          hostPath:
+            path: /data-plane/condominio/sistema
+            type: DirectoryOrCreate
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -95,84 +84,11 @@ spec:
           image: condominio-whatsapp:kind
           imagePullPolicy: Never
           env:
-            - name: WHATSAPP_ENABLED
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_ENABLED
-                  optional: true
-            - name: WHATSAPP_ALLOWED_SENDERS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_ALLOWED_SENDERS
-                  optional: true
-            - name: WHATSAPP_REPLY_DELAY_MS
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_REPLY_DELAY_MS
-                  optional: true
-            - name: WHATSAPP_PROVIDER
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_PROVIDER
-                  optional: true
-            - name: WHATSAPP_ACCESS_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_ACCESS_TOKEN
-                  optional: true
-            - name: WHATSAPP_PHONE_NUMBER_ID
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_PHONE_NUMBER_ID
-                  optional: true
-            - name: WHATSAPP_APP_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_APP_SECRET
-                  optional: true
-            - name: WHATSAPP_VERIFY_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_VERIFY_TOKEN
-                  optional: true
-            - name: WHATSAPP_API_VERSION
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_API_VERSION
-                  optional: true
-            - name: WHATSAPP_TYPING_INDICATOR
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_TYPING_INDICATOR
-                  optional: true
-            - name: WHATSAPP_OPTIN
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_OPTIN
-                  optional: true
-            - name: WHATSAPP_OPTIN_NOTICE
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_OPTIN_NOTICE
-                  optional: true
-            - name: WHATSAPP_OPTIN_REQUEST
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WHATSAPP_OPTIN_REQUEST
-                  optional: true
+                  name: condominio-endpoints
+                  key: DATABASE_URL
             # Contour non toglie il prefisso /condominio dell'include (httpproxy.yaml)
             - name: WHATSAPP_WEBHOOK_PATH
               value: /condominio/whatsapp/webhook
@@ -191,6 +107,9 @@ spec:
             - name: webhook
               containerPort: 8082
           volumeMounts:
+            - name: sistema
+              mountPath: /data/sistema
+              readOnly: true
             - name: whatsapp-auth
               mountPath: /data/whatsapp-auth
           securityContext:
@@ -198,6 +117,10 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: sistema
+          hostPath:
+            path: /data-plane/condominio/sistema
+            type: DirectoryOrCreate
         - name: whatsapp-auth
           hostPath:
             path: /data-plane/condominio/whatsapp-auth

@@ -38,7 +38,7 @@ DEFAULTS: dict = {
     "images": {"registry": True, "registry_port": 5001, "tag": "kind"},
     "ingress": {"context_root": "/condominio", "ingress_root": "ingress-root", "tls_secret": ""},
     "dashboard": {"local_port": 8088},
-    "email": {"enabled": False, "config": "email.toml"},
+    "email": {"enabled": False},
     "services": {
         "namespace": "k8s-services",
         "postgres": {
@@ -112,7 +112,6 @@ def load(path: Path) -> dict:
     c["control_plane_data_dir"] = str(cp_data)
     c["data_dir"] = str(resolve(c["data_dir"])) if c["data_dir"] else str(cp_data / "condominio")
     cfg["ingress"]["tls_secret"] = cfg["ingress"]["tls_secret"] or cp.get("ingress", {}).get("tls_secret", "")
-    cfg["email"]["config"] = str(resolve(cfg["email"]["config"]))
 
     ns = s["namespace"]
     for name in SERVICES:
@@ -173,7 +172,6 @@ def cmd_mk(cfg: dict) -> str:
         "CONDOMINIO_TLS_SECRET": i["tls_secret"],
         "DASHBOARD_PORT": cfg["dashboard"]["local_port"],
         "WITH_EMAIL": cfg["email"]["enabled"],
-        "EMAIL_CONFIG": cfg["email"]["config"],
         "SERVICES_NS": s["namespace"],
         "SHARED_POSTGRES": pg["shared"],
         "SHARED_REDIS": redis["shared"],

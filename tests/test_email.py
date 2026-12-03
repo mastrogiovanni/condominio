@@ -7,7 +7,6 @@ import asyncio
 import email
 import imaplib
 import os
-import tempfile
 import unittest
 from email import policy
 from unittest import mock
@@ -17,12 +16,18 @@ import draft_email
 from bot_email import EmailService
 from bus import EMAIL_STREAM, EMAIL_SUBJECT, Bus, EmailDraft, consume
 from mail_drafts import (
-    ConfigError, ImapConfig, ImapDrafter, ImapError, build_message, find_drafts_folder, load_config,
+    ConfigError, ImapConfig, ImapDrafter, ImapError, build_message, config_from_settings, find_drafts_folder,
 )
+from tests.comune import registry, tenant
 
 NATS_TEST_URL = os.getenv("NATS_TEST_URL")
 CONFIG = ImapConfig(host="imaps.example.it", port=993, username="cond@example.it", password="segreta",
                     sender="Condominio <cond@example.it>")
+
+
+def casella(user_id=1, **kw):
+    return tenant(user_id, **{"EMAIL_ENABLED": "true", "email_host": "imaps.example.it", "email_password": "segreta",
+                              "email_username": f"cond{user_id}@example.it", **kw})
 
 
 class FakeImap:
@@ -77,7 +82,7 @@ class FakeImap:
 
 
 def sample(**kw):
-    data = dict(id="d1", subject="Assemblea straordinaria", body="Gentili condomini,\nè convocata…",
+    data = dict(id="d1", user_id=1, subject="Assemblea straordinaria", body="Gentili condomini,\nè convocata…",
                 to=["mario.rossi@example.com"], cc=["anna@example.com"])
     data.update(kw)
     return EmailDraft(**data)
@@ -171,40 +176,28 @@ class TestImapDrafter(unittest.TestCase):
 
 
 class TestConfig(unittest.TestCase):
-    def write(self, text):
-        f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
-        f.write(text)
-        f.close()
-        self.addCleanup(os.unlink, f.name)
-        return f.name
-
-    def test_example_is_valid_except_password(self):
+    def test_from_settings(self):
+        cfg = config_from_settings(casella(email_port="").get)
+        self.assertEqual((cfg.host, cfg.port, cfg.sender, cfg.drafts_folder),
+                         ("imaps.example.it", 993, "cond1@example.it", ""))
         with self.assertRaisesRegex(ConfigError, "password"):
-            load_config("email.example.toml")
-
-    def test_load(self):
-        cfg = load_config(self.write('[imap]\nhost = "imaps.aruba.it"\nusername = "a@b.it"\npassword = "x"\n'))
-        self.assertEqual((cfg.host, cfg.port, cfg.sender, cfg.drafts_folder), ("imaps.aruba.it", 993, "a@b.it", ""))
-
-    def test_errors(self):
-        with self.assertRaisesRegex(ConfigError, "non trovato"):
-            load_config("/nonesiste/email.toml")
-        with self.assertRaisesRegex(ConfigError, "port"):
-            load_config(self.write('[imap]\nhost="h"\nusername="u"\npassword="p"\nport="x"\n'))
+            config_from_settings(casella(email_password="").get)
+        with self.assertRaisesRegex(ConfigError, "numeri"):
+            config_from_settings(casella(email_port="x").get)
 
 
 class TestCli(unittest.TestCase):
     def test_build_draft(self):
-        args = draft_email.parse_args(["--to", "a@x.it, b@x.it", "--to", "c@x.it", "--cc", "d@x.it",
+        args = draft_email.parse_args(["--user-id", "3", "--to", "a@x.it, b@x.it", "--to", "c@x.it", "--cc", "d@x.it",
                                        "-s", "Oggetto", "-b", "Testo", "--id", "fisso"])
         d = draft_email.build_draft(args)
-        self.assertEqual((d.id, d.to, d.cc, d.subject, d.body),
-                         ("fisso", ["a@x.it", "b@x.it", "c@x.it"], ["d@x.it"], "Oggetto", "Testo"))
+        self.assertEqual((d.id, d.user_id, d.to, d.cc, d.subject, d.body),
+                         ("fisso", 3, ["a@x.it", "b@x.it", "c@x.it"], ["d@x.it"], "Oggetto", "Testo"))
 
     def test_empty_draft_rejected(self):
         with mock.patch("sys.stdin") as stdin:
             stdin.isatty.return_value = True
-            self.assertEqual(draft_email.main(["--to", "a@x.it"]), 2)
+            self.assertEqual(draft_email.main(["--user-id", "1", "--to", "a@x.it"]), 2)
 
 
 class FakeMsg:
@@ -214,25 +207,53 @@ class FakeMsg:
 
 
 class TestEmailService(unittest.IsolatedAsyncioTestCase):
-    async def test_handle(self):
-        server = FakeImap()
-        fake_bus = mock.AsyncMock()
-        service = EmailService(fake_bus, ImapDrafter(CONFIG, lambda: server))
-        await service.handle(FakeMsg(sample().to_bytes()))
-        self.assertEqual(len(server.folders["Drafts"]), 1)
-        fake_bus.email_result.assert_awaited_with("d1", folder="Drafts", existing=False)
+    def setUp(self):
+        self.bus = mock.AsyncMock()
+        self.servers: dict[str, FakeImap] = {}
+        self.made = []
+        self.registry = registry(casella(1), casella(2), casella(3, EMAIL_ENABLED="false"))
+        self.service = EmailService(self.bus, self.registry, self.make)
+
+    def make(self, config):
+        self.made.append(config.username)
+        server = self.servers.setdefault(config.username, FakeImap())
+        return ImapDrafter(config, lambda: server)
+
+    async def send(self, **kw):
+        await self.service.handle(FakeMsg(sample(**kw).to_bytes()))
+
+    async def test_each_draft_in_its_own_mailbox(self):
+        await self.send(user_id=1)
+        await self.send(user_id=2)
+        for n in (1, 2):
+            [raw] = self.servers[f"cond{n}@example.it"].folders["Drafts"]
+            self.assertEqual(email.message_from_bytes(raw)["From"], f"cond{n}@example.it")
+        self.bus.email_result.assert_awaited_with("d1", folder="Drafts", existing=False)
+
+    async def test_mailbox_kept_in_memory_until_it_changes(self):
+        await self.send(id="a")
+        await self.send(id="b")
+        self.assertEqual(self.made, ["cond1@example.it"])
+        self.registry.tenants[1].values["email.username"] = "nuova@example.it"
+        await self.send(id="c")
+        self.assertEqual(self.made, ["cond1@example.it", "nuova@example.it"])
+        self.assertEqual(len(self.servers["nuova@example.it"].folders["Drafts"]), 1)
+
+    async def test_no_mailbox_never_uses_another_one(self):
+        for user_id in (3, 99, None):  # spenta, inesistente, versione precedente senza proprietario
+            with self.assertRaises(ConfigError):
+                await self.send(user_id=user_id)
+        self.assertEqual(self.servers, {})
 
     async def test_invalid_message_is_dropped(self):
-        fake_bus = mock.AsyncMock()
-        await EmailService(fake_bus, ImapDrafter(CONFIG, FakeImap)).handle(FakeMsg(b"non json"))
-        fake_bus.email_result.assert_not_awaited()
+        await self.service.handle(FakeMsg(b"non json"))
+        self.bus.email_result.assert_not_awaited()
 
     async def test_imap_failure_is_retried(self):
-        fake_bus = mock.AsyncMock()
-        service = EmailService(fake_bus, ImapDrafter(CONFIG, lambda: FakeImap(fail_append=True)))
+        self.servers["cond1@example.it"] = FakeImap(fail_append=True)
         with self.assertRaises(ImapError):
-            await service.handle(FakeMsg(sample().to_bytes()))
-        self.assertTrue(fake_bus.email_result.await_args.kwargs["retrying"])
+            await self.send()
+        self.assertTrue(self.bus.email_result.await_args.kwargs["retrying"])
 
 
 @unittest.skipUnless(NATS_TEST_URL, "NATS_TEST_URL non impostata")
@@ -250,11 +271,11 @@ class TestEmailBus(unittest.IsolatedAsyncioTestCase):
         server = FakeImap()
         sub = await self.bus.pull(EMAIL_STREAM, EMAIL_SUBJECT, durable="email", max_ack_pending=2)
         stop = asyncio.Event()
-        service = EmailService(self.bus, ImapDrafter(CONFIG, lambda: server))
+        service = EmailService(self.bus, registry(casella(1)), lambda config: ImapDrafter(config, lambda: server))
         worker = asyncio.create_task(consume(sub, service.handle, stop=stop))
         try:
             with mock.patch.object(busmod, "NATS_URL", NATS_TEST_URL):
-                args = draft_email.parse_args(["--to", "a@x.it", "-s", "Prova", "-b", "Testo", "--id", "cli-1"])
+                args = draft_email.parse_args(["--user-id", "1", "--to", "a@x.it", "-s", "Prova", "-b", "Testo", "--id", "cli-1"])
                 code = await draft_email.send(draft_email.build_draft(args), NATS_TEST_URL, wait=20)
                 # Stesso id: scartato da JetStream, nessuna seconda bozza
                 await draft_email.send(draft_email.build_draft(args), NATS_TEST_URL, wait=0)

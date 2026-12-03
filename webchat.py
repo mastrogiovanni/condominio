@@ -20,6 +20,12 @@ Messaggio di benvenuto (facoltativo, es. nella demo): se impostato, è il primo 
 in ogni conversazione nuova, aggiunto quando il browser apre la chat per la prima volta. Lo vede
 solo il condomino: non passa dalla coda e Pi non lo riceve.
 
+Più amministratori (`MultiWebChat`): ognuno ha la sua chat, il suo codice d'accesso, il suo segreto e la
+sua cartella. È l'indirizzo a dire di quale amministratore è la chat:
+  /c/<nome utente>/   la chat di quell'amministratore
+  /                   quella dell'amministratore scelto dall'admin (WEBCHAT_DEFAULT_USER), se c'è
+Un cookie vale solo per la chat che l'ha emesso.
+
 Context root (WEBCHAT_CONTEXT_ROOT, es. "/condominio"): app e API servite sotto quel prefisso
 (/condominio/, /condominio/api/session...), per stare dietro un proxy che non lo toglie
 (Contour in Kubernetes). Vuoto = radice del sito, come con Traefik in docker compose.
@@ -150,12 +156,16 @@ class WebChat:
         # Dietro Traefik tutte le richieste arrivano dall'IP del proxy: l'IP vero è in X-Forwarded-For
         self.trust_proxy = trust_proxy
         self.submit = submit
-        self.access_code = access_code or None
         os.makedirs(data_dir, exist_ok=True)
-        # Cambiare il codice d'accesso invalida tutti i cookie già emessi
-        self.key = self._load_secret(secret) + b"\0" + (self.access_code or "").encode()
+        self._secret = self._load_secret(secret)
+        self.set_access_code(access_code)
         self.conversations: dict[str, Conversation] = {}
         self._login_failures: dict[str, deque] = defaultdict(deque)
+
+    def set_access_code(self, access_code: str | None):
+        """Cambiare il codice d'accesso invalida tutti i cookie già emessi."""
+        self.access_code = access_code or None
+        self.key = self._secret + b"\0" + (self.access_code or "").encode()
 
     def _load_secret(self, secret: str | None) -> bytes:
         if secret:
@@ -381,12 +391,23 @@ class WebChat:
             self._release(conv)
         return response
 
-    async def static(self, request: web.Request) -> web.FileResponse:
-        name, content_type = STATIC_FILES[request.path[len(self.context_root):]]
+    async def static(self, request: web.Request, path: str | None = None) -> web.FileResponse:
+        name, content_type = STATIC_FILES[request.path[len(self.context_root):] if path is None else path]
         # Il service worker deve essere sempre aggiornato: è lui a gestire la cache dell'app
         cache = "no-cache" if name in ("index.html", "privacy.html", "sw.js", "manifest.webmanifest") else "public, max-age=3600"
         return web.FileResponse(os.path.join(STATIC_DIR, name),
                                 headers={"Content-Type": content_type, "Cache-Control": cache})
+
+    async def dispatch(self, request: web.Request, path: str) -> web.StreamResponse:
+        """Richiesta per questa chat; `path` è il percorso senza il prefisso."""
+        if request.method in ("GET", "HEAD") and path in STATIC_FILES:
+            return await self.static(request, path)
+        handler = {("GET", "/api/session"): self.session, ("POST", "/api/login"): self.login,
+                   ("GET", "/api/messages"): self.messages, ("POST", "/api/messages"): self.post_message,
+                   ("GET", "/api/events"): self.events}.get((request.method, path))
+        if handler is None:
+            raise web.HTTPNotFound()
+        return await handler(request)
 
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[_security_headers], client_max_size=64 * 1024)
@@ -423,10 +444,99 @@ async def _security_headers(request, handler):
     return response
 
 
-async def start(webchat: WebChat, port: int, host: str = "0.0.0.0") -> web.AppRunner:
+class MultiWebChat:
+    """Una WebChat per amministratore, create e aggiornate secondo le impostazioni."""
+
+    def __init__(self, data_dir: str, submit, registry, *, trust_proxy: bool = False, context_root: str = ""):
+        """`submit(user_id, chat_id, text, msg_id)` mette il messaggio in coda."""
+        self.data_dir, self.submit, self.registry = data_dir, submit, registry
+        self.trust_proxy = trust_proxy
+        self.context_root = normalize_context_root(context_root)
+        self.chats: dict[tuple[int, str], WebChat] = {}   # (user_id, prefisso)
+        os.makedirs(data_dir, exist_ok=True)
+
+    def adopt_legacy(self) -> None:
+        """Conversazioni e segreto precedenti al multi-amministratore: passano a chi l'admin ha indicato,
+        così i condomini ritrovano la loro chat."""
+        owner = self.registry.legacy_owner
+        if owner is None:
+            return
+        target = os.path.join(self.data_dir, str(owner))
+        for name in os.listdir(self.data_dir):
+            if name == "secret" or (name.startswith("web-") and name.endswith(".jsonl")):
+                os.makedirs(target, exist_ok=True)
+                dest = os.path.join(target, name)
+                if not os.path.exists(dest):
+                    os.replace(os.path.join(self.data_dir, name), dest)
+
+    def enabled(self, tenant) -> bool:
+        # Un codice non valido non deve diventare "nessun codice": la chat resta spenta
+        code = tenant.get("WEBCHAT_ACCESS_CODE")
+        return (self.registry.system_flag("WEBCHAT_ENABLED") and tenant.flag("WEBCHAT_ENABLED")
+                and (not code or bool(ACCESS_CODE_RE.match(code))))
+
+    def chat(self, tenant, prefix: str | None = None) -> WebChat:
+        """La chat dell'amministratore raggiunta con `prefix` (il cookie vale solo sotto quel percorso)."""
+        prefix = self.prefix(tenant) if prefix is None else prefix
+        code, welcome = tenant.get("WEBCHAT_ACCESS_CODE"), tenant.get("WEBCHAT_WELCOME").strip() or None
+        key = (tenant.id, prefix)
+        chat = self.chats.get(key)
+        if chat is None:
+            async def submit(chat_id, text, msg_id, user_id=tenant.id):
+                await self.submit(user_id, chat_id, text, msg_id)
+            chat = self.chats[key] = WebChat(os.path.join(self.data_dir, str(tenant.id)), submit, access_code=code,
+                                             trust_proxy=self.trust_proxy, context_root=prefix)
+            # Le conversazioni sono dell'amministratore, qualunque sia l'indirizzo usato per aprirle
+            for (user_id, _), other in self.chats.items():
+                if user_id == tenant.id:
+                    chat.conversations = other.conversations
+                    break
+        chat.set_access_code(code)
+        chat.welcome = welcome
+        return chat
+
+    def prefix(self, tenant) -> str:
+        return f"{self.context_root}/c/{tenant.username}"
+
+    def resolve(self, path: str) -> tuple[WebChat | None, str]:
+        """(chat, percorso al suo interno); None se nessun amministratore risponde a quell'indirizzo."""
+        if self.context_root:
+            if not (path + "/").startswith(self.context_root + "/"):
+                return None, ""
+            path = path[len(self.context_root):]
+        m = re.fullmatch(r"/c/([a-z0-9][a-z0-9._-]{2,39})(/.*)?", path)
+        if m:
+            tenant = self.registry.by_username(m.group(1))
+            if tenant is None or not self.enabled(tenant):
+                return None, ""
+            return self.chat(tenant), m.group(2) or ""
+        tenant = self.registry.by_username(self.registry.system.get("WEBCHAT_DEFAULT_USER") or "")
+        if tenant is None or not self.enabled(tenant):
+            return None, path
+        return self.chat(tenant, self.context_root), path
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        chat, path = self.resolve(request.path)
+        if chat is None:
+            # L'informativa privacy serve anche senza chat (la richiede Meta per l'app WhatsApp)
+            if request.method in ("GET", "HEAD") and path in ("/privacy", "/privacy.css"):
+                name, content_type = STATIC_FILES[path]
+                return web.FileResponse(os.path.join(STATIC_DIR, name), headers={"Content-Type": content_type})
+            raise web.HTTPNotFound(text="Indirizzo non valido: usa quello ricevuto dal tuo amministratore.")
+        if not path:  # senza "/" finale i percorsi relativi della pagina non funzionerebbero
+            raise web.HTTPPermanentRedirect(chat.context_root + "/")
+        return await chat.dispatch(request, path)
+
+    def build_app(self) -> web.Application:
+        app = web.Application(middlewares=[_security_headers], client_max_size=64 * 1024)
+        app.router.add_get("/healthz", lambda _r: web.Response(text="ok"))
+        app.router.add_route("*", "/{path:.*}", self.handle)
+        return app
+
+
+async def start(webchat: "WebChat | MultiWebChat", port: int, host: str = "0.0.0.0") -> web.AppRunner:
     runner = web.AppRunner(webchat.build_app(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
-    log.info("Chat web in ascolto sulla porta %s, percorso %s/%s", port, webchat.context_root,
-             " (con codice d'accesso)" if webchat.access_code else "")
+    log.info("Chat web in ascolto sulla porta %s, percorso %s/", port, webchat.context_root)
     return runner

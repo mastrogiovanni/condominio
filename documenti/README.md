@@ -1,6 +1,7 @@
 # Documenti del condominio
 
-Questa cartella è l'UNICA fonte di informazioni dell'assistente (sola lettura).
+Una sottocartella per amministratore, con il suo nome utente (es. documenti/mario.rossi/): è l'UNICA fonte di
+informazioni del suo assistente (sola lettura). I file messi direttamente qui non vengono letti.
 I documenti attuali sono ESEMPI FITTIZI: sostituirli con quelli reali.
 
 Convenzioni:

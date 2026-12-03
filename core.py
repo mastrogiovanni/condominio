@@ -19,16 +19,18 @@ import os
 import re
 import signal
 
-from config import setup_logging
+from config import database_url, setup_logging, watch_database
 
 setup_logging()
 
 import dashboard  # noqa: E402
+import documenti_redis  # noqa: E402
 import pi_harness  # noqa: E402
-from bus import IN_PREFIX, IN_STREAM, SOURCES, Bus, Inbound, Outbound, consume  # noqa: E402
+from bus import IN_PREFIX, IN_STREAM, MAX_PENDING, SOURCES, Bus, Inbound, Outbound, consume  # noqa: E402
 from pi_harness import PiResult, SessionPool  # noqa: E402
-from security import OutputFilter, RateLimiter, sanitize_input  # noqa: E402
+from security import MAX_MESSAGE_CHARS, OutputFilter, RateLimiter, sanitize_input  # noqa: E402
 from store import FINAL, Store  # noqa: E402
+from tenants import Registry  # noqa: E402
 
 log = logging.getLogger("condominio.core")
 
@@ -59,7 +61,8 @@ class InvalidMessage(ValueError):
 
 class Core:
     def __init__(self, store: Store, bus: Bus, pool: SessionPool, rate_limiter: RateLimiter,
-                 output_filter: OutputFilter):
+                 output_filter: OutputFilter, registry: Registry):
+        self.registry = registry
         self.store = store
         self.bus = bus
         self.pool = pool
@@ -98,7 +101,10 @@ class Core:
 
     async def process(self, m: Inbound, attempt: int = 1) -> str | None:
         """Controlli, Pi, filtro dell'output, archivio. Restituisce il testo da inviare (o None)."""
-        who = dict(msg_id=m.id, reply_to=m.reply_to, channel=m.source, chat_id=m.chat_id,
+        tenant = self.registry.get(m.user_id)
+        if tenant is not None:
+            m.user_id = tenant.id  # i messaggi in coda da una versione precedente non ce l'hanno
+        who = dict(user_id=tenant.id if tenant else None, msg_id=m.id, reply_to=m.reply_to, channel=m.source, chat_id=m.chat_id,
                    sender=m.sender, sender_name=m.sender_name)
 
         row = await self.store.get(m.id)
@@ -113,14 +119,18 @@ class Core:
             reply = MSG_NOT_ALLOWED if m.notify_blocked else None
             return (await self.store.record(**who, text=None, status="blocked", reply=reply))["reply"]
 
+        if tenant is None:  # eliminato o disattivato dopo la ricezione: il testo non si conserva
+            log.warning("BLOCKED (amministratore %s inesistente o disattivato): chat_id=%s", m.user_id, m.chat_id)
+            return (await self.store.record(**who, text=None, status="blocked", reply=None))["reply"]
+
         text = m.text or ""
-        log.info("MESSAGE RECEIVED: %s chat_id=%s sender=%s (%s): %r", m.id, m.chat_id, m.sender,
+        log.info("MESSAGE RECEIVED: %s user_id=%s chat_id=%s sender=%s (%s): %r", m.id, tenant.id, m.chat_id, m.sender,
                  m.sender_name, text)
         stored_text = text[:MAX_STORED_TEXT]
 
         # 2. Limite di frequenza: solo alla prima consegna, una riconsegna non è un nuovo messaggio
         if row is None:
-            reason = self.rate_limiter.check(m.sender or m.chat_id)
+            reason = self.rate_limiter.check((tenant.id, m.sender or m.chat_id))
             if reason:
                 log.warning("BLOCKED (%s): chat_id=%s sender=%s", reason, m.chat_id, m.sender)
                 saved = await self.store.record(**who, text=stored_text, status="rate_limited",
@@ -128,7 +138,7 @@ class Core:
                 return saved["reply"]
 
         # 3. Validazione input
-        prompt, reason = sanitize_input(text)
+        prompt, reason = sanitize_input(text, int(self.registry.system.get("MAX_MESSAGE_CHARS") or MAX_MESSAGE_CHARS))
         if reason:
             log.warning("BLOCKED (%s): chat_id=%s sender=%s", reason, m.chat_id, m.sender)
             too_long = reason == "messaggio troppo lungo"
@@ -152,7 +162,7 @@ class Core:
 
         # 4. Pi, nella sessione isolata di questa chat
         await self.bus.event(m, "typing")
-        pi_task = asyncio.create_task(self.pool.get(m.chat_id).send_message(prompt))
+        pi_task = asyncio.create_task(self.pool.get(tenant.id, m.chat_id).send_message(prompt))
         done, _ = await asyncio.wait({pi_task}, timeout=WAIT_MESSAGE_DELAY)
         if not done:  # la risposta tarda: avvisa l'utente (una sola volta)
             log.info("WAIT MESSAGE: chat_id=%s", m.chat_id)
@@ -201,20 +211,44 @@ def decode(data: bytes) -> Inbound:
     return m
 
 
-async def dashboard_status(bus: Bus, store: Store) -> dict:
-    """Stato dei canali per la dashboard: lo pubblicano i bot nel bucket KV (scade se un bot si ferma)."""
+async def dashboard_status(bus: Bus, store: Store, registry: Registry, user_id: int) -> dict:
+    """Stato dei canali di un amministratore: lo pubblicano i bot nel bucket KV (scade se un bot si ferma).
+    Niente QR né dettagli del collegamento comune: quelli li vede solo l'admin."""
+    tenant = registry.get(user_id)
     wa = await bus.get_status("whatsapp") or {"state": "disabled"}
-    tg = await bus.get_status("telegram") or {"state": "disabled"}
+    tg = await bus.get_status("telegram") or {}
     web = await bus.get_status("web") or {"state": "disabled"}
+    wa_on = tenant is not None and tenant.flag("WHATSAPP_ENABLED")
+    line = (wa.get("lines") or {}).get(registry.whatsapp_line(tenant)) if registry.whatsapp_cloud else wa
+    line = line or {"state": wa.get("state")}
+    bots = tg.get("bots") or {}
+    bot = (bots.get(str(user_id)) or bots.get("0") or {"state": "disabled"}) \
+        if tenant is not None and tenant.flag("TELEGRAM_ENABLED") else {"state": "disabled"}
     return {
-        "state": wa.get("state"), "qr": wa.get("qr"), "me": wa.get("me"),
-        "allowlist_configured": wa.get("allowlist_configured", True),
-        "provider": wa.get("provider", "baileys"), "error": wa.get("error"),
-        "verified_name": wa.get("verified_name"), "optin": wa.get("optin", "off"),
-        "telegram": {"state": tg.get("state"), "username": tg.get("username")},
-        "web": {"state": web.get("state")},
+        "state": line.get("state") if wa_on else "disabled", "me": line.get("me") if wa_on else None,
+        "verified_name": line.get("verified_name") if wa_on else None,
+        "allowlist_configured": wa_on and bool(tenant.get("WHATSAPP_ALLOWED_SENDERS")),
+        "linea": line.get("me"),  # il numero a cui scrivere, anche prima di attivare WhatsApp
+        "telegram": {"state": bot.get("state"), "username": bot.get("username")},
+        "web": {"state": web.get("state") if tenant is not None and tenant.flag("WEBCHAT_ENABLED") else "disabled"},
         "database": store.pool is not None,
     }
+
+
+async def adopt_legacy(store: Store, registry: Registry, archive) -> None:
+    """Dati precedenti al multi-amministratore: passano a chi l'admin ha indicato. Ripetibile."""
+    owner = registry.legacy_owner
+    if owner is None or owner not in registry.tenants:
+        return
+    try:
+        sessions = await asyncio.to_thread(pi_harness.adopt_legacy_sessions, owner)
+        messages = await store.adopt(owner)
+        docs = await documenti_redis.adopt(archive, owner) if archive is not None else 0
+        if sessions or messages or docs:
+            log.info("Dati precedenti assegnati all'amministratore %s: %s chat, %s messaggi, %s documenti",
+                     owner, sessions, messages, docs)
+    except Exception:
+        log.exception("Assegnazione dei dati precedenti non completata: si riprova alla prossima modifica")
 
 
 async def run():
@@ -223,28 +257,39 @@ async def run():
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
 
-    store, bus, pool = Store(), Bus("core"), SessionPool()
-    await store.connect(os.getenv("DATABASE_URL"))
+    store, bus, registry = Store(), Bus("core"), Registry()
+    url = database_url()
+    await registry.connect(url)
+    await store.connect(url)
     await bus.connect()
-    core = Core(store, bus, pool, RateLimiter(), OutputFilter(pi_harness.PROJECT_DIR))
+    pool = SessionPool(registry)
+    core = Core(store, bus, pool, RateLimiter(lambda: registry.system),
+                OutputFilter(pi_harness.PROJECT_DIR, lambda: registry.secrets), registry)
+    redis_client = documenti_redis.client_from_env()
+    await adopt_legacy(store, registry, redis_client)
+    registry.on_change.append(lambda: adopt_legacy(store, registry, redis_client))
 
     reaper = asyncio.create_task(pool.reap_idle())
-    web_runner = await dashboard.start(lambda: dashboard_status(bus, store), DASHBOARD_PORT,
-                                       os.path.join(pi_harness.PI_AGENT_DIR, "sessions"), pool)
+    watcher = asyncio.create_task(watch_database(stop))
+    web_runner = await dashboard.start(
+        dashboard.Dashboard(registry, pool, lambda user_id: dashboard_status(bus, store, registry, user_id),
+                            redis_client), DASHBOARD_PORT)
     await bus.subscribe_receipts(core.on_receipt)
-    sub = await bus.pull(IN_STREAM, f"{IN_PREFIX}.*", durable="core", max_ack_pending=CONCURRENCY * 2)
-    log.info("🤖 Core avviato (modello: %s, documenti: %s, portale CedHouse: %s, canali: %s, "
-             "elaborazioni parallele: %s)", pi_harness.PI_MODEL or "default di Pi", pi_harness.DOCS_DIR,
-             "attivo" if pi_harness.CEDHOUSE_ENABLED else "spento", ", ".join(SOURCES), CONCURRENCY)
+    sub = await bus.pull(IN_STREAM, f"{IN_PREFIX}.*", durable="core", max_ack_pending=MAX_PENDING)
+    log.info("🤖 Core avviato (modello: %s, documenti: %s, amministratori attivi: %s, canali: %s, "
+             "elaborazioni parallele: %s)", registry.system.get("PI_MODEL") or "default di Pi", pi_harness.DOCS_ROOT,
+             len(registry.active()), ", ".join(SOURCES), CONCURRENCY)
     try:
         await consume(sub, core.handle, stop=stop, concurrency=CONCURRENCY)
     finally:
         log.info("Arresto in corso: i messaggi non completati restano in coda")
         reaper.cancel()
+        watcher.cancel()
         await web_runner.cleanup()
         await bus.close()
         # Attende la fine dei sottoprocessi: chiudere il loop prima produce "Event loop is closed"
         await pool.close()
+        await registry.close()
         await store.close()
 
 

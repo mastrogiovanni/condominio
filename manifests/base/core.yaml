@@ -1,5 +1,5 @@
 # Core: preleva i messaggi dalla coda, avvia Pi e mette in coda le risposte. Ospita anche
-# l'interfaccia di amministrazione (porta 8080): NON è pubblicata sull'ingress, si apre con
+# la dashboard degli amministratori (porta 8080): NON è pubblicata sull'ingress, si apre con
 # "make dashboard" (port-forward su http://127.0.0.1:8088/).
 # documenti/ del repository è copiata in /data-plane/condominio/documenti da "make documenti".
 apiVersion: apps/v1
@@ -30,11 +30,6 @@ spec:
         - name: core
           image: condominio-core:kind
           imagePullPolicy: Never
-          # Come env_file: .env di compose: tutte le variabili del Secret condominio-env
-          # (creato da .env con "make secrets"); quelle sotto hanno la precedenza.
-          envFrom:
-            - secretRef:
-                name: condominio-env
           env:
             - name: DATABASE_URL
               valueFrom:
@@ -62,6 +57,9 @@ spec:
               port: 8080
             periodSeconds: 10
           volumeMounts:
+            - name: sistema
+              mountPath: /data/sistema
+              readOnly: true
             - name: documenti
               mountPath: /app/documenti
               readOnly: true
@@ -74,6 +72,10 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: sistema
+          hostPath:
+            path: /data-plane/condominio/sistema
+            type: DirectoryOrCreate
         - name: documenti
           hostPath:
             path: /data-plane/condominio/documenti

@@ -53,6 +53,10 @@ ACK_WAIT = 60          # senza conferma né heartbeat entro questo tempo, il mes
 HEARTBEAT = 20         # ogni quanto chi lavora a un messaggio segnala "ancora in corso"
 STATUS_TTL = 60        # stato di un canale non aggiornato da più di così: canale spento
 PUBLISH_TIMEOUT = 10
+CLOSE_TIMEOUT = 5
+# Messaggi in lavorazione o in attesa di un nuovo tentativo. Alto di proposito: quelli di un
+# amministratore con un problema (casella o bot non raggiungibile) non devono fermare gli altri.
+MAX_PENDING = 2000
 
 
 def _now() -> str:
@@ -99,6 +103,7 @@ class Inbound:
     text: str | None                   # None per i non autorizzati: il loro testo non va conservato
     sender: str | None = None
     sender_name: str | None = None
+    user_id: int | None = None         # amministratore; 0 = non riconosciuto, None = versione precedente
     allowed: bool = True
     notify_blocked: bool = False       # ai non autorizzati si risponde con un avviso (Telegram) o si tace
     received_at: str = field(default_factory=_now)
@@ -131,6 +136,7 @@ class Outbound:
     reply_to: str
     chat_id: str
     text: str
+    user_id: int | None = None         # amministratore per cui si risponde: dice con quale bot o numero
     created_at: str = field(default_factory=_now)
 
     @property
@@ -144,7 +150,7 @@ class Outbound:
     @classmethod
     def answer(cls, inbound: Inbound, text: str) -> "Outbound":
         return cls(id="reply:" + inbound.id, in_reply_to=inbound.id, reply_to=inbound.reply_to,
-                   chat_id=inbound.chat_id, text=text)
+                   chat_id=inbound.chat_id, text=text, user_id=inbound.user_id)
 
     def to_bytes(self) -> bytes:
         return json.dumps(asdict(self), ensure_ascii=False).encode()
@@ -166,6 +172,7 @@ class EmailDraft:
     id: str
     subject: str
     body: str
+    user_id: int | None = None         # amministratore: dice in quale casella salvarla
     to: list[str] = field(default_factory=list)
     cc: list[str] = field(default_factory=list)
     bcc: list[str] = field(default_factory=list)
@@ -175,6 +182,8 @@ class EmailDraft:
     def validate(self) -> "EmailDraft":
         if not self.id or not isinstance(self.id, str):
             raise ValueError("id mancante")
+        if self.user_id is not None and (not isinstance(self.user_id, int) or isinstance(self.user_id, bool)):
+            raise ValueError("user_id non valido")
         if not isinstance(self.subject, str) or not isinstance(self.body, str):
             raise ValueError("oggetto e testo devono essere stringhe")
         if not self.subject.strip() and not self.body.strip():
@@ -264,7 +273,12 @@ class Bus:
 
     async def close(self):
         if self.nc is not None and not self.nc.is_closed:
-            await self.nc.drain()
+            # drain può restare in attesa a lungo: senza limite il servizio non si fermerebbe (né ripartirebbe)
+            try:
+                await asyncio.wait_for(self.nc.drain(), CLOSE_TIMEOUT)
+            except Exception as e:  # noqa: BLE001 - ciò che non è confermato torna in coda
+                log.debug("Chiusura della coda: %r", e)
+                await _quietly(self.nc.close())
 
     # --- Pubblicazione affidabile ------------------------------------------------
 
@@ -283,7 +297,7 @@ class Bus:
 
     async def publish_email_draft(self, draft: EmailDraft):
         ack = await self.js.publish(EMAIL_SUBJECT, draft.validate().to_bytes(),
-                                    headers={"Nats-Msg-Id": "email:" + draft.id})
+                                    headers={"Nats-Msg-Id": f"email:{draft.user_id}:{draft.id}"})
         if ack.duplicate:
             log.info("Bozza %s già in coda: doppione scartato", draft.id)
         return ack
@@ -300,7 +314,7 @@ class Bus:
         """kind: "typing" oppure "wait" (con il testo dell'avviso)."""
         await self._publish_best_effort(f"{EVENT_PREFIX}.{inbound.source}", {
             "type": kind, "reply_to": inbound.reply_to, "chat_id": inbound.chat_id,
-            "in_reply_to": inbound.id, "text": text,
+            "in_reply_to": inbound.id, "text": text, "user_id": inbound.user_id,
         })
 
     async def receipt(self, out: Outbound, error: str | None = None):
@@ -350,10 +364,13 @@ class Bus:
     # --- Consumo affidabile ---------------------------------------------------------
 
     async def pull(self, stream: str, subject: str, durable: str, max_ack_pending: int):
-        return await self.js.pull_subscribe(subject, durable=durable, stream=stream, config=ConsumerConfig(
-            durable_name=durable, ack_policy=AckPolicy.EXPLICIT, ack_wait=ACK_WAIT, max_deliver=-1,
+        config = ConsumerConfig(
+            name=durable, durable_name=durable, ack_policy=AckPolicy.EXPLICIT, ack_wait=ACK_WAIT, max_deliver=-1,
             max_ack_pending=max_ack_pending, deliver_policy=DeliverPolicy.ALL, filter_subject=subject,
-        ))
+        )
+        # Crea o aggiorna: pull_subscribe da solo lascerebbe i limiti di una versione precedente
+        await self.js.add_consumer(stream, config=config)
+        return await self.js.pull_subscribe(subject, durable=durable, stream=stream, config=config)
 
 
 def retry_delay(attempt: int) -> float:

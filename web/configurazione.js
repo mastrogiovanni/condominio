@@ -1,12 +1,16 @@
-// Configurazione guidata: pannello in stile amministrazione (menu laterale, card). I moduli si
-// disegnano dallo schema del server (configurazione.py SECTIONS); /api/check convalida mentre si
-// scrive, /api/save scrive .env. Mai innerHTML con dati.
+// Pannello delle impostazioni (menu laterale, card): admin (mode "admin", scrive .env) e amministratore
+// ("user", scrive nel database).
+// I moduli si disegnano dallo schema del server (impostazioni.py); /api/check convalida mentre si
+// scrive, /api/save salva. Pagine in più: window.CONFIG_PAGES. Mai innerHTML con dati.
 (function () {
   'use strict';
 
   // --- Icone (tracciati 24x24 in stile Material) e colori delle sezioni ----------------------
   const ICONS = {
     dashboard: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z',
+    people: 'M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.7 0-6 1.3-6 4v2h12v-2c0-2.7-3.3-4-6-4zm8 0-1 .1c1.2.9 2 2.1 2 3.9v2h5v-2c0-2.7-3.3-4-6-4z',
+    database: 'M12 3c-4.4 0-8 1.3-8 3v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6c0-1.7-3.6-3-8-3zm0 2c3.6 0 6 .9 6 1s-2.4 1-6 1-6-.9-6-1 2.4-1 6-1zm6 13c0 .1-2.4 1-6 1s-6-.9-6-1v-2.5c1.5.6 3.6 1 6 1s4.500-.4 6-1zm0-5c0 .1-2.400 1-6 1s-6-.9-6-1v-2.500c1.500.6 3.600 1 6 1s4.500-.4 6-1z',
+    contatti: 'M19 3H5a2 2 0 0 0-2 2v14h18V5a2 2 0 0 0-2-2zm-7 3a3 3 0 1 1 0 6 3 3 0 0 1 0-6zm6 12H6v-1c0-2 4-3.100 6-3.100s6 1.100 6 3.100z',
     generale: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-2.9a15.7 15.7 0 0 0-1.4-3.6A8 8 0 0 1 18.9 8zM12 4c.8 1.2 1.5 2.5 1.9 4h-3.8c.4-1.5 1.1-2.8 1.9-4zM4.3 14a8.2 8.2 0 0 1 0-4h3.4a16.5 16.5 0 0 0 0 4zm.8 2h2.9c.3 1.3.8 2.5 1.4 3.6A8 8 0 0 1 5.1 16zM8 8H5.1a8 8 0 0 1 4.3-3.6C8.8 5.5 8.3 6.7 8 8zm4 12c-.8-1.2-1.5-2.5-1.9-4h3.8c-.4 1.5-1.1 2.8-1.9 4zm2.3-6H9.7a14.7 14.7 0 0 1 0-4h4.6a14.7 14.7 0 0 1 0 4zm.3 5.6c.6-1.1 1.1-2.3 1.4-3.6h2.9a8 8 0 0 1-4.3 3.6zm1.8-5.6a16.5 16.5 0 0 0 0-4h3.4a8.2 8.2 0 0 1 0 4z',
     modello: 'M9 9h6v6H9zm12 2V9h-2V7a2 2 0 0 0-2-2h-2V3h-2v2h-2V3H9v2H7a2 2 0 0 0-2 2v2H3v2h2v2H3v2h2v2a2 2 0 0 0 2 2h2v2h2v-2h2v2h2v-2h2a2 2 0 0 0 2-2v-2h2v-2h-2v-2zm-4 6H7V7h10z',
     web: 'M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM6 9h12v2H6zm8 5H6v-2h8zm4-6H6V6h12z',
@@ -33,7 +37,7 @@
     rocket: 'M12 2.5s4.5 2 4.5 9.5l2 3.5-3 1.5h-7l-3-1.5 2-3.5c0-7.5 4.5-9.5 4.5-9.5zm0 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM9.5 18h5l-1 3h-3z',
   };
   const COLORS = {
-    generale: '#1976d2', modello: '#7b1fa2', web: '#00897b', telegram: '#229ed9', whatsapp: '#1faa53',
+    generale: '#1976d2', database: '#1976d2', contatti: '#1976d2', modello: '#7b1fa2', web: '#00897b', telegram: '#229ed9', whatsapp: '#1faa53',
     cedhouse: '#5e35b1', gestendo: '#ef6c00', email: '#c62828', avanzate: '#546e7a', riepilogo: '#2e7d32',
   };
   const GROUP_PAGES = {
@@ -45,7 +49,7 @@
 
   const S = {
     sections: [], fields: {}, sectionOf: {}, values: {}, secretsSet: new Set(), clear: new Set(),
-    touched: new Set(), result: { errors: {}, warnings: {}, status: {} }, meta: {},
+    touched: new Set(), result: { errors: {}, warnings: {}, status: {} }, meta: {}, mode: 'user', vars: {}, pages: [],
     current: 'benvenuto', dirty: false, showAll: false, done: false, tests: {},
     openTrees: new Set(['canali', 'connettori']),
   };
@@ -104,8 +108,7 @@
     if (kind === 'token') return pick('0123456789abcdef', 48);
     return pick('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', 32);
   }
-  const template = (t) => t.replaceAll('{PUBLIC_HOST}', S.values.PUBLIC_HOST || 'nome-di-dominio')
-    .replaceAll('{DASHBOARD_PORT}', S.values.DASHBOARD_PORT || '8088');
+  const template = (t) => t.replace(/\{([A-Z_]+)\}/g, (_, k) => S.values[k] || S.vars[k] || (k === 'PUBLIC_HOST' ? 'nome-di-dominio' : ''));
   let toastTimer;
   function toast(text, isErr) {
     const t = $('toast');
@@ -147,9 +150,19 @@
   }
   async function post(url, body) {
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (res.status === 401) { S.dirty = false; location.href = 'login'; }
     let data = {};
     try { data = await res.json(); } catch { /* risposta vuota */ }
     if (!res.ok && !data.errors) throw new Error(data.error || `Errore ${res.status}`);
+    return data;
+  }
+  // Per le pagine aggiuntive (CONFIG_PAGES)
+  async function request(method, url, body) {
+    const res = await fetch(url, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (res.status === 401) { S.dirty = false; location.href = 'login'; }
+    let data = {};
+    try { data = await res.json(); } catch { /* risposta vuota */ }
+    if (!res.ok) throw new Error(data.error || `Errore ${res.status}`);
     return data;
   }
   let checkTimer, checkSeq = 0;
@@ -169,23 +182,24 @@
     $saveState.textContent = d ? 'Modifiche non salvate' : 'Tutto salvato';
     $saveBtn.disabled = !d;
   }
-  async function save(finish) {
+  async function save() {
     const btns = document.querySelectorAll('[data-save]');
     btns.forEach((b) => { b.disabled = true; });
     try {
-      const r = await post('api/save', { ...payload(), finish });
+      const r = await post('api/save', payload());
       S.result = { errors: r.errors || {}, warnings: r.warnings || {}, status: r.status || {} };
       if (!r.ok) {
         S.showAll = true;
         render();
-        toast(finish ? 'Mancano alcune impostazioni: controlla le voci in rosso' : 'Alcuni valori non si possono salvare', true);
+        toast('Alcuni valori non si possono salvare', true);
         return;
       }
       S.secretsSet = new Set(r.secrets_set || []);
       S.clear.clear();
       for (const f of Object.values(S.fields)) if (f.type === 'secret') S.values[f.key] = '';
       setDirty(false);
-      if (finish) { S.done = true; S.meta.completed = true; go('riepilogo'); } else { render(); toast('Configurazione salvata in .env'); }
+      render();
+      toast(S.mode === 'admin' ? 'Salvato in .env' : 'Salvato: vale da subito');
     } catch (e) {
       toast(e.message || 'Salvataggio non riuscito', true);
     } finally {
@@ -209,7 +223,8 @@
   }
 
   // --- Navigazione -------------------------------------------------------------------------
-  const pageIds = () => ['canali', 'connettori', ...S.sections.map((s) => s.id)];
+  const groups = () => Object.entries(GROUP_PAGES).filter(([g]) => byGroup(g).length);
+  const pageIds = () => [...groups().map(([, p]) => p.id), ...S.sections.map((s) => s.id), ...S.pages.map((p) => p.id)];
   function go(id) {
     if (!pageIds().includes(id)) id = 'benvenuto';
     S.current = id;
@@ -236,10 +251,12 @@
   }
   function renderNav() {
     const items = [navLink('benvenuto', 'Panoramica', 'dashboard')];
+    if (S.mode === 'user') items.unshift(el('a', { href: './' }, icon('back'), el('span', { class: 'label', text: 'Torna alla dashboard' })));
+    for (const p of S.pages) items.push(navLink(p.id, p.title, p.icon));
     items.push(el('div', { class: 'menu-header', text: 'Impostazioni' }));
     for (const s of byGroup('Di base')) items.push(navLink(s.id, s.title, s.id, badge(s, true)));
-    items.push(el('div', { class: 'menu-header', text: 'Integrazioni' }));
-    for (const [group, page] of Object.entries(GROUP_PAGES)) {
+    if (groups().length) items.push(el('div', { class: 'menu-header', text: 'Integrazioni' }));
+    for (const [group, page] of groups()) {
       const children = byGroup(group);
       const active = children.filter((s) => S.result.status[s.id] !== 'off').length;
       const inGroup = S.current === page.id || children.some((s) => s.id === S.current);
@@ -258,11 +275,8 @@
         children.map((s) => navLink(s.id, s.title, null, badge(s, true)))));
       items.push(tree);
     }
-    items.push(el('div', { class: 'menu-header', text: 'Sistema' }));
+    if (byGroup('Altro').length) items.push(el('div', { class: 'menu-header', text: 'Sistema' }));
     for (const s of byGroup('Altro')) items.push(navLink(s.id, s.title, s.id, badge(s, true)));
-    const errs = Object.keys(S.result.errors).length;
-    items.push(navLink('riepilogo', 'Riepilogo e avvio', 'riepilogo',
-      el('span', { class: 'badge ' + (errs ? 'danger' : 'success'), text: errs ? String(errs) : '✓' })));
     $nav.replaceChildren(...items);
 
     const all = config(), complete = all.filter((s) => ['ok', 'warn', 'off'].includes(S.result.status[s.id])).length;
@@ -270,7 +284,7 @@
       el('div', { class: 'bar' }, el('span', { style: { width: `${Math.round((100 * complete) / all.length)}%` } })));
   }
   function renderCrumbs(trail) {
-    const out = [el('a', { href: '#benvenuto', text: 'Configurazione' })];
+    const out = [el('a', { href: '#benvenuto', text: S.mode === 'user' ? 'Impostazioni' : 'Admin' })];
     trail.forEach((t, i) => {
       out.push(icon('chevron'));
       out.push(i === trail.length - 1 ? el('b', { text: t[1] }) : el('a', { href: '#' + t[0], text: t[1] }));
@@ -280,8 +294,9 @@
 
   function refreshStatus() {
     renderNav();
+    if (S.pages.some((p) => p.id === S.current)) return;  // non sono moduli: si aggiornano da sole
     const s = S.sections.find((x) => x.id === S.current);
-    if (!s || s.kind || S.done) { renderPage(); return; }  // pagine senza campi: si ridisegnano
+    if (!s || s.kind) { renderPage(); return; }  // pagine senza campi: si ridisegnano
     for (const node of $page.querySelectorAll('.form-group[data-key]')) {
       const key = node.dataset.key, msg = S.result.errors[key];
       const show = Boolean(msg && (S.showAll || S.touched.has(key)));
@@ -336,7 +351,7 @@
     }
     if (f.type === 'select' && f.display === 'cards') {
       const options = [...f.options];
-      if (value && !options.some((o) => o[0] === value)) options.push([value, value, 'Valore impostato a mano in .env']);
+      if (value && !options.some((o) => o[0] === value)) options.push([value, value, 'Valore impostato a mano']);
       return group(el('span', { class: 'form-label', text: f.label }),
         el('div', { class: 'choices', role: 'radiogroup', 'aria-label': f.label },
           options.map(([v, l, d]) => el('label', { class: 'choice' },
@@ -349,6 +364,10 @@
         f.options.map(([v, l]) => el('option', { value: v, text: l, selected: v === value }))), help, err);
     }
 
+    if (f.type === 'textarea') {
+      return group(label, el('textarea', { id, class: 'form-control', rows: 6, value, placeholder: f.placeholder || '', spellcheck: true,
+        oninput: (e) => change(f, e.target.value, false), onblur: () => { S.touched.add(f.key); refreshStatus(); } }), help, err);
+    }
     const isSecret = f.type === 'secret';
     const stored = isSecret && S.secretsSet.has(f.key) && !S.clear.has(f.key);
     const input = el('input', {
@@ -388,10 +407,7 @@
     } else if (isSecret && S.clear.has(f.key)) {
       extra = el('p', { class: 'form-text warn', text: 'Il valore salvato verrà cancellato al prossimo salvataggio.' });
     }
-    const note = f.key === 'POSTGRES_PASSWORD' && S.meta.db_exists
-      ? el('p', { class: 'form-text warn', text: 'Il database esiste già: cambiare la password qui non la cambia nel database, '
-          + 'e il sistema non riuscirebbe più a collegarsi. Lasciala com\'è.' }) : null;
-    return group(label, buttons.length ? el('div', { class: 'input-group' }, input, buttons) : input, datalist, extra, help, note, err);
+    return group(label, buttons.length ? el('div', { class: 'input-group' }, input, buttons) : input, datalist, extra, help, err);
   }
 
   function alerts(list, kind) {
@@ -408,7 +424,7 @@
   function nextPrev(s) {
     const list = config();
     const i = list.indexOf(s);
-    const prev = list[i - 1], next = list[i + 1] || S.sections.find((x) => x.id === 'riepilogo');
+    const prev = list[i - 1], next = list[i + 1];
     return el('div', { class: 'page-head', style: { marginTop: '4px' } },
       prev ? el('a', { class: 'btn btn-light', href: '#' + prev.id }, icon('back'), prev.title) : el('span'),
       next ? el('a', { class: 'btn btn-outline', href: '#' + next.id }, next.title, icon('chevron')) : null);
@@ -496,35 +512,28 @@
       .reduce((n, [, l]) => n + l.length, 0);
     const stat = (href, color, value, label, ic) => el('a', { class: 'stat', href, style: { '--stat': color } },
       el('b', { text: value }), el('span', { text: label }), icon(ic));
-    const firstSection = all[0];
+    const todo = all.find((x) => S.result.status[x.id] === 'err');
+    const intro = {
+      admin: 'Queste impostazioni valgono per tutti gli amministratori e si applicano appena salvate (dominio e porte dopo ./restart.sh). Stanno nel file .env. I segreti già salvati non vengono '
+        + 'mostrati: lascia vuoto un campo segreto per conservarlo.',
+      user: 'Le modifiche si applicano appena salvate. I segreti già salvati non vengono mostrati: lascia vuoto un campo segreto per conservarlo.',
+    }[S.mode];
     $page.replaceChildren(
-      pageHead('Panoramica', s.subtitle,
-        el('a', { class: 'btn btn-primary', href: '#' + (ready === all.length ? 'riepilogo' : (all.find((x) => S.result.status[x.id] === 'err') || firstSection).id) },
-          icon('rocket'), ready === all.length ? 'Vai al riepilogo' : 'Continua la configurazione')),
-      ...(S.meta.first_run ? alerts(['Primo avvio: non c\'è ancora un file .env. Compila le sezioni dal menu a sinistra; puoi salvare '
-        + 'quando vuoi e riprendere più tardi.'], 'info') : alerts(['Stai modificando la configurazione esistente (.env). I segreti già '
-        + 'salvati non vengono mostrati: lascia vuoto un campo segreto per conservarlo.'], 'info')),
-      ...(S.meta.completed ? alerts(['La configurazione risulta già completata: dopo le modifiche premi di nuovo «Termina '
-        + 'configurazione» nel riepilogo e riavvia con ./restart.sh.'], 'warning') : []),
+      pageHead('Panoramica', s.subtitle, todo
+        ? el('a', { class: 'btn btn-primary', href: '#' + todo.id }, icon('rocket'), 'Completa le impostazioni') : null),
+      ...alerts([intro], 'info'),
+      ...(S.meta.database_ok === false ? alerts(['Il database non risponde: controlla la sezione Database.'], 'danger') : []),
       el('div', { class: 'stats' },
-        stat('#riepilogo', '#3f51b5', `${ready}/${all.length}`, 'Sezioni pronte', 'riepilogo'),
-        stat('#canali', '#00897b', `${count('Canali')}/${byGroup('Canali').length}`, 'Canali attivi', 'canali'),
-        stat('#connettori', '#5e35b1', `${count('Connettori')}/${byGroup('Connettori').length}`, 'Connettori attivi', 'connettori'),
-        stat('#riepilogo', warnings ? '#ef6c00' : '#2e7d32', String(warnings), warnings === 1 ? 'Avviso' : 'Avvisi', 'warning')),
+        stat('#benvenuto', '#3f51b5', `${ready}/${all.length}`, 'Sezioni pronte', 'riepilogo'),
+        ...groups().map(([g, p]) => stat('#' + p.id, g === 'Canali' ? '#00897b' : '#5e35b1', `${count(g)}/${byGroup(g).length}`, p.title + ' attivi', p.icon)),
+        stat('#benvenuto', warnings ? '#ef6c00' : '#2e7d32', String(warnings), warnings === 1 ? 'Avviso' : 'Avvisi', 'warning')),
       el('div', { class: 'cols' },
         el('div', { class: 'card' },
           el('div', { class: 'card-header' }, el('div', { class: 'grow' }, el('h2', { text: 'Stato della configurazione' }),
             el('p', { text: `${Math.round((100 * ready) / all.length)}% completato` }))),
           el('div', { style: { padding: '0 20px 14px' } }, el('div', { class: 'progress' },
             el('span', { style: { width: `${Math.round((100 * ready) / all.length)}%` } }))),
-          statusTable()),
-        el('div', { class: 'card' },
-          el('div', { class: 'card-header' }, el('h2', { text: 'Come funziona' })),
-          el('div', { class: 'card-body' }, el('ol', { class: 'steps' },
-            el('li', {}, el('div', {}, el('b', { text: 'Configura' }), el('div', { class: 'muted', text: 'Indirizzo, modello AI, canali e connettori, dal menu a sinistra.' }))),
-            el('li', {}, el('div', {}, el('b', { text: 'Prova' }), el('div', { class: 'muted', text: '«Prova il collegamento» verifica subito token e credenziali.' }))),
-            el('li', {}, el('div', {}, el('b', { text: 'Termina' }), el('div', { class: 'muted' }, 'Nel riepilogo: scrive .env con ', el('code', { text: 'SETUP_COMPLETED=true' }), '.'))),
-            el('li', {}, el('div', {}, el('b', { text: 'Avvia' }), el('div', { class: 'muted' }, 'Dal terminale ', el('code', { text: './restart.sh' }), '; per tornare qui ', el('code', { text: './reconfigure.sh' }), '.'))))))));
+          statusTable())));
   }
 
   function statusTable() {
@@ -541,61 +550,23 @@
       el('tbody', {}, rows));
   }
 
-  function renderSummary(s) {
-    renderCrumbs([[s.id, 'Riepilogo e avvio']]);
-    if (S.done) { renderDone(s); return; }
-    S.showAll = true;
-    const errs = Object.keys(S.result.errors).length;
-    const warnings = Object.entries(S.result.warnings).flatMap(([id, list]) => {
-      const sec = S.sections.find((x) => x.id === id);
-      return S.result.status[id] === 'off' ? [] : list.map((w) => (sec && !sec.kind ? sec.title + ': ' : '') + w);
-    });
-    $page.replaceChildren(
-      pageHead('Riepilogo e avvio', s.subtitle),
-      ...alerts(errs ? [`Ci sono ${errs} impostazioni da completare nelle sezioni in rosso: correggile per poter terminare. `
-        + 'Puoi comunque salvare una bozza.'] : [], 'danger'),
-      ...alerts(warnings, 'warning'),
-      el('div', { class: 'card' },
-        el('div', { class: 'card-header' }, el('h2', { text: 'Sezioni' })), statusTable()),
-      el('div', { class: 'card accent', style: colorOf('riepilogo') },
-        el('div', { class: 'card-header' }, avatar('riepilogo'), el('div', { class: 'grow' },
-          el('h2', { text: 'Termina la configurazione' }),
-          el('p', { text: 'Scrive .env con SETUP_COMPLETED=true: al prossimo ./start.sh (o ./restart.sh) parte il sistema.' }))),
-        el('div', { class: 'card-footer' }, el('span', { class: 'spacer' }),
-          el('button', { type: 'button', class: 'btn btn-light', 'data-save': '', onclick: () => save(false) }, icon('save'), 'Salva bozza'),
-          el('button', { type: 'button', class: 'btn btn-success', 'data-save': '', disabled: errs > 0, onclick: () => save(true) },
-            icon('check'), 'Termina configurazione'))));
-  }
-
-  function renderDone(s) {
-    const port = S.values.DASHBOARD_PORT || '8088';
-    const next = [];
-    if (on('WEBCHAT_ENABLED')) next.push(el('li', {}, 'Chat dei condomini: ', el('code', { text: `https://${S.values.PUBLIC_HOST}/` })));
-    next.push(el('li', {}, 'Amministrazione (conversazioni, documenti): ', el('code', { text: `http://127.0.0.1:${port}/` })));
-    if (on('WHATSAPP_ENABLED') && S.values.WHATSAPP_PROVIDER === 'baileys') {
-      next.push(el('li', {}, 'Collega WhatsApp inquadrando il QR in ', el('code', { text: `http://127.0.0.1:${port}/whatsapp` })));
-    }
-    if (on('WHATSAPP_ENABLED') && S.values.WHATSAPP_PROVIDER === 'cloud') {
-      next.push(el('li', {}, 'Nel portale Meta verifica il webhook ', el('code', { text: `https://${S.values.PUBLIC_HOST}/whatsapp/webhook` }), ' (a sistema avviato).'));
-    }
-    next.push(el('li', {}, 'Log: ', el('code', { text: 'docker compose logs -f core' }), ' · per cambiare qualcosa: ', el('code', { text: './reconfigure.sh' })));
-    $page.replaceChildren(pageHead('Riepilogo e avvio', s.subtitle), el('div', { class: 'card done' },
-      el('span', { class: 'avatar', style: colorOf('riepilogo') }, icon('check')),
-      el('h2', { text: 'Configurazione completata' }),
-      el('p', { text: 'Il file .env è pronto. Per chiudere questa pagina e avviare il sistema esegui, nella cartella del progetto:' }),
-      el('pre', { class: 'cmd', text: './restart.sh' }),
-      el('ol', { class: 'next' }, next),
-      el('p', { style: { marginTop: '18px' } }, el('button', { type: 'button', class: 'btn btn-light',
-        onclick: () => { S.done = false; go('benvenuto'); } }, icon('back'), 'Rivedi le impostazioni'))));
-  }
-
+  let visits = 0;  // una pagina lasciata non ridisegna quella nuova
   function renderPage() {
     const page = Object.entries(GROUP_PAGES).find(([, p]) => p.id === S.current);
     if (page) { document.title = `${page[1].title} · Configurazione`; renderGroup(page[1], page[0]); return; }
+    const extra = S.pages.find((p) => p.id === S.current);
+    if (extra) {
+      document.title = `${extra.title} · Admin`;
+      renderCrumbs([[extra.id, extra.title]]);
+      $page.replaceChildren(el('p', { class: 'muted', text: 'Caricamento…' }));
+      const visit = ++visits;
+      extra.render({ el, icon, toast, request, page: $page, head: pageHead }, () => S.current === extra.id && visit === visits);
+      return;
+    }
+    visits++;
     const s = S.sections.find((x) => x.id === S.current) || S.sections[0];
     document.title = `${s.kind === 'intro' ? 'Panoramica' : s.title} · Configurazione`;
     if (s.kind === 'intro') renderOverview(s);
-    else if (s.kind === 'summary') renderSummary(s);
     else renderSection(s);
   }
   function render() { renderNav(); renderPage(); }
@@ -603,21 +574,18 @@
   // --- Avvio -------------------------------------------------------------------------------
   (async function init() {
     try {
-      const [schema, cfg] = await Promise.all([fetch('api/schema').then((r) => r.json()), fetch('api/config').then((r) => r.json())]);
+      const [schema, cfg] = await Promise.all([request('GET', 'api/schema'), request('GET', 'api/config')]);
+      S.mode = schema.mode;
+      S.vars = cfg.vars || {};
+      S.pages = window.CONFIG_PAGES || [];
       S.sections = schema.sections;
       for (const s of S.sections) for (const f of s.fields || []) { S.fields[f.key] = f; S.sectionOf[f.key] = s; }
       S.values = cfg.values;
       S.secretsSet = new Set(cfg.secrets_set);
-      S.meta = { first_run: cfg.first_run, completed: cfg.completed, db_exists: cfg.db_exists };
+      S.meta = { database_ok: cfg.database_ok };
+      if (S.mode === 'user') document.querySelector('.brand-text small').textContent = cfg.nome;
       S.result = { errors: cfg.errors, warnings: cfg.warnings, status: cfg.status };
-      let generated = false;
-      if (cfg.first_run && !cfg.db_exists) {
-        for (const f of Object.values(S.fields)) {
-          if (f.initial_generate && !S.values[f.key]) { S.values[f.key] = random(f.generate); generated = true; }
-        }
-      }
-      setDirty(cfg.first_run);
-      if (generated) scheduleCheck();
+      setDirty(false);
       go(location.hash.slice(1) || 'benvenuto');
     } catch (e) {
       $page.replaceChildren(...alerts(['Impossibile leggere la configurazione: ' + e.message], 'danger'));

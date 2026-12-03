@@ -39,6 +39,9 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS messages_msg_id ON messages (msg_id);
+-- Amministratore a cui è diretto il messaggio (NULL: mittente non riconosciuto su una linea comune)
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS user_id BIGINT;
+CREATE INDEX IF NOT EXISTS messages_user ON messages (user_id, received_at DESC);
 """
 
 # Stati in cui la risposta è già decisa: un messaggio riconsegnato non va più elaborato
@@ -77,16 +80,17 @@ class Store:
         return dict(row) if row else None
 
     async def record(self, *, msg_id: str, reply_to: str, channel: str, chat_id: str, sender, sender_name,
-                     text, status: str, reply: str | None = None, error: str | None = None) -> dict:
+                     text, status: str, reply: str | None = None, error: str | None = None,
+                     user_id: int | None = None) -> dict:
         """Registra un messaggio (status "processing" o già finale). Se l'id esiste già non cambia
         nulla e restituisce la riga esistente: due copie dello stesso messaggio non creano due righe."""
         row = await self.pool.fetchrow(
             "INSERT INTO messages (msg_id, reply_to, channel, chat_id, sender, sender_name, text, status, "
-            "reply, error, replied_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text, $10, "
+            "reply, error, user_id, replied_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text, $10, $11, "
             "CASE WHEN $8 = 'processing' THEN NULL ELSE now() END) "
             "ON CONFLICT (msg_id) DO NOTHING RETURNING *",
             msg_id, reply_to, channel, str(chat_id), None if sender is None else str(sender), sender_name,
-            text, status, reply, error,
+            text, status, reply, error, user_id,
         )
         return dict(row) if row else await self.get(msg_id)
 
@@ -109,6 +113,13 @@ class Store:
         await self.pool.execute(
             "UPDATE messages SET delivered_at = CASE WHEN $2::text IS NULL THEN now() END, "
             "delivery_error = $2 WHERE msg_id = $1", msg_id, error)
+
+    async def adopt(self, user_id: int) -> int:
+        """Assegna all'amministratore i messaggi precedenti al passaggio a più amministratori."""
+        result = await self.pool.execute(
+            "UPDATE messages SET user_id = $1 WHERE user_id IS NULL AND received_at < "
+            "(SELECT valore::timestamptz FROM gestione.sistema WHERE chiave = 'LEGACY_BEFORE')", user_id)
+        return int(result.split()[-1])
 
     async def close(self):
         if self.pool is not None:

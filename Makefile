@@ -6,7 +6,8 @@
 #   make redeploy-fast   riapplica i manifest e riavvia, senza ricostruire le immagini
 #   make status | logs S=core | dashboard
 #
-# Configurazione e segreti dell'app: .env (come docker compose), copiato nel Secret condominio-env.
+# Impostazioni dell'admin: .env, copiato nel cluster la prima volta e poi cambiato con make admin.
+# Impostazioni degli amministratori: nel database.
 #
 # Configurazione: config.toml (l'unica fonte, come ../control-plane/k8s/config.toml). A ogni
 # esecuzione scripts/kind_config.py la traduce in .config.mk; `make config` mostra i valori effettivi.
@@ -34,7 +35,7 @@ REGISTRY_HOST := localhost:$(REGISTRY_PORT)
 export DOCKER_BUILDKIT := 1
 
 # Un'immagine per target del Dockerfile
-SERVICES := core telegram whatsapp web
+SERVICES := core admin telegram whatsapp web
 ifeq ($(WITH_EMAIL),1)
 SERVICES += email
 endif
@@ -61,7 +62,7 @@ export K8S_DIR KUBE_CONTEXT NAMESPACE MANIFEST_DIR SERVICES_NS \
 	REDIS_URL_BASE REDIS_PASSWORD_SECRET NATS_URL_BASE NATS_TOKEN_SECRET
 
 .PHONY: up down build load push image registry data-plane documenti secrets shared apply tls rollout \
-	redeploy redeploy-fast status logs dashboard services-info config
+	redeploy redeploy-fast status logs dashboard admin services-info config
 
 up: image apply rollout
 	@echo
@@ -75,15 +76,15 @@ up: image apply rollout
 	else \
 		echo "  TLS non ancora attivo: in $(K8S_DIR) eseguire make cert"; \
 	fi
-	@echo "  amministrazione: make dashboard  (http://127.0.0.1:$(DASHBOARD_PORT)/, solo in locale)"
-	@echo "  configurazione: $(ENV_FILE) -> Secret condominio-env (dopo una modifica: make redeploy-fast)"
+	@echo "  admin: make admin  (http://127.0.0.1:8086/, solo in locale)"
+	@echo "  amministratori: make dashboard  (http://127.0.0.1:$(DASHBOARD_PORT)/, solo in locale)"
 
 down:
 	@$(INCLUDE_SCRIPT) remove $(KUBE_CONTEXT) $(NAMESPACE) $(INGRESS_ROOT) condominio $(NAMESPACE) $(CONTEXT_ROOT) || true
 	$(KUSTOMIZE) $(EMAIL_MANIFEST_DIR) | kubectl delete -f - --context $(KUBE_CONTEXT) --ignore-not-found
 	$(KUSTOMIZE) $(MANIFEST_DIR) | kubectl delete -f - --context $(KUBE_CONTEXT) --ignore-not-found
 	@echo "condominio tolto dal cluster $(KIND_CLUSTER). Restano i dati in $(DATA_DIR), quelli nei servizi"
-	@echo "condivisi di $(SERVICES_NS) e i Secret condominio-db / condominio-endpoints / condominio-env / condominio-email-config"
+	@echo "condivisi di $(SERVICES_NS) e i Secret condominio-db / condominio-endpoints / condominio-env"
 
 # --- Immagini ------------------------------------------------------------------
 
@@ -123,9 +124,12 @@ data-plane:
 		exit 1; \
 	}
 	@docker exec $(KIND_NODE) sh -c 'set -e; cd $(NODE_DATA_DIR); \
-		mkdir -p db redis nats pi-agent documenti-scaricati whatsapp-auth webchat documenti; \
-		chown 1000:1000 pi-agent documenti-scaricati whatsapp-auth webchat; \
+		mkdir -p db redis nats pi-agent documenti-scaricati whatsapp-auth webchat sistema documenti; \
+		chown 1000:1000 pi-agent documenti-scaricati whatsapp-auth webchat sistema; chmod 770 sistema; \
 		chown $(shell id -u):$(shell id -g) documenti'
+	@# La prima volta si parte da .env; poi lo cambia l'interfaccia dell'admin (make admin), nel cluster
+	@if [ -f $(ENV_FILE) ]; then docker exec -i $(KIND_NODE) sh -c 'cd $(NODE_DATA_DIR)/sistema; \
+		[ -f .env ] || { umask 077; cat > .env; chown 1000:1000 .env; }' < $(ENV_FILE); fi
 
 # documenti/ del repository (regolamento, tabelle...) -> letta dal core in sola lettura.
 # La cartella è dell'utente che lancia make (vedi data-plane); proprietario e gruppo non si copiano.
@@ -134,7 +138,7 @@ documenti: data-plane
 
 # Password del database (utente condominio, proprio o condiviso) generata una volta sola;
 # condominio-endpoints con indirizzi e credenziali dei servizi; condominio-env dal .env (configurazione
-# e segreti dell'app, come env_file di compose); email.toml solo con WITH_EMAIL=1
+# e segreti dell'app, come env_file di compose)
 secrets:
 	@$(SERVICES_SCRIPT) env $(ENV_FILE)
 	@$(KUBECTL) get secret condominio-db >/dev/null 2>&1 || { \
@@ -142,11 +146,6 @@ secrets:
 		echo "Creato il Secret condominio-db"; \
 	}
 	@$(SERVICES_SCRIPT) endpoints
-ifeq ($(WITH_EMAIL),1)
-	@test -f $(EMAIL_CONFIG) || { echo "WITH_EMAIL=1 richiede $(EMAIL_CONFIG) (vedi email.example.toml)"; exit 1; }
-	@$(KUBECTL) create secret generic condominio-email-config --from-file=email.toml=$(EMAIL_CONFIG) \
-		--dry-run=client -o yaml | kubectl apply --context $(KUBE_CONTEXT) -f -
-endif
 
 # --- Deploy ------------------------------------------------------------------------
 
@@ -206,7 +205,7 @@ rollout:
 		$(KUBECTL) rollout status deployment/$$d --timeout=180s || exit 1; \
 	done
 	@$(KUBECTL) rollout status deployment/condominio-web --timeout=60s \
-		|| echo "condominio-web non è pronta: WEBCHAT_ENABLED e WEBCHAT_ACCESS_CODE sono impostati in .env? (docs/KUBERNETES.md)"
+		|| echo "condominio-web non è pronta: vedi make logs S=web"
 
 redeploy: image apply rollout
 
@@ -223,6 +222,9 @@ logs:
 	$(KUBECTL) logs -f deployment/condominio-$(S) --all-containers --tail=100
 
 # Interfaccia di amministrazione: mai sull'ingress, solo da questo computer
+admin:
+	$(KUBECTL) port-forward deployment/condominio-admin 8086:8086
+
 dashboard:
-	@echo "Amministrazione: http://127.0.0.1:$(DASHBOARD_PORT)/  (Ctrl-C per chiudere)"
+	@echo "Dashboard degli amministratori: http://127.0.0.1:$(DASHBOARD_PORT)/  (Ctrl-C per chiudere)"
 	$(KUBECTL) port-forward --address 127.0.0.1 service/condominio-core $(DASHBOARD_PORT):8080

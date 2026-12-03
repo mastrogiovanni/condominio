@@ -31,7 +31,6 @@ local_port = 8088                       # make dashboard -> http://127.0.0.1:<po
 
 [email]
 enabled = false                         # servizio bozze e-mail (WITH_EMAIL=1)
-config = "email.toml"                   # diventa il Secret condominio-email-config
 
 # ---------------------------------------------------------------------------
 # Servizi. mode:

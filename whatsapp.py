@@ -93,7 +93,7 @@ class WhatsAppBridge:
         except Exception:
             log.exception("Errore nella gestione del messaggio WhatsApp")
 
-    async def send(self, jid: str, text: str):
+    async def send(self, jid: str, text: str, line: str = ""):
         """Invia un messaggio e attende la conferma del ponte; solleva un'eccezione se fallisce."""
         if self.status["state"] != "open":
             raise RuntimeError("WhatsApp non connesso")

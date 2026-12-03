@@ -1,0 +1,24 @@
+# Facoltativo: pubblica la dashboard degli amministratori su https://PUBLIC_HOST/gestione/ (HTTPS, login).
+# L'interfaccia dell'admin resta comunque solo su questo computer. Per attivarlo, in .env:
+#
+#   COMPOSE_FILE=compose.yaml:compose.dashboard-pubblica.yaml
+#
+# Da internet si arriva a una pagina di accesso: servono password robuste.
+services:
+  core:
+    environment:
+      DASHBOARD_TRUST_PROXY: "true"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME}_default"
+      - "traefik.http.middlewares.gestione-slash.redirectregex.regex=^(https?://[^/]+/gestione)$$"
+      - "traefik.http.middlewares.gestione-slash.redirectregex.replacement=$${1}/"
+      - "traefik.http.middlewares.gestione-strip.stripprefix.prefixes=/gestione"
+      - "traefik.http.routers.condominio-gestione.rule=Host(`${PUBLIC_HOST:-localhost}`) && (Path(`/gestione`) || PathPrefix(`/gestione/`))"
+      - "traefik.http.routers.condominio-gestione.priority=100"
+      - "traefik.http.routers.condominio-gestione.entrypoints=websecure"
+      - "traefik.http.routers.condominio-gestione.tls=true"
+      - "traefik.http.routers.condominio-gestione.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.condominio-gestione.middlewares=gestione-slash,gestione-strip"
+      - "traefik.http.routers.condominio-gestione.service=condominio-gestione"
+      - "traefik.http.services.condominio-gestione.loadbalancer.server.port=8080"

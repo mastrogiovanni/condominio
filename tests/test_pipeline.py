@@ -10,9 +10,10 @@ import bot_telegram
 import bot_whatsapp
 import core
 from bus import Inbound, Outbound, make_reply_to, parse_reply_to
-from channel import Channel, PermanentDeliveryError
+from channel import Channel, NotReady, PermanentDeliveryError
 from pi_harness import PiResult
 from store import FINAL
+from tests.comune import registry, tenant
 
 
 class FakeStore:
@@ -94,7 +95,7 @@ def queued(inbound: Inbound, attempt: int = 1):
 
 def inbound(**overrides) -> Inbound:
     fields = dict(id="whatsapp:39333@s.whatsapp.net:ABC", reply_to="whatsapp:39333@s.whatsapp.net",
-                  chat_id="wa-39333", sender="39333", sender_name="Mario", text="Quando passa l'ascensore?")
+                  chat_id="wa-39333", sender="39333", sender_name="Mario", text="Quando passa l'ascensore?", user_id=1)
     return Inbound(**{**fields, **overrides})
 
 
@@ -104,9 +105,43 @@ class TestCore(unittest.IsolatedAsyncioTestCase):
         self.bus = FakeBus()
         self.session = FakeSession(PiResult(text="Risposta", model="m", tokens_in=1, tokens_out=2, cost=0.1,
                                             tools=["leggi_documento: avvisi/a.md"]))
-        pool = mock.Mock(get=lambda chat_id: self.session)
+        self.asked = []
+
+        def get(user_id, chat_id):
+            self.asked.append((user_id, chat_id))
+            return self.session
+        self.registry = registry(tenant(1), tenant(2, attivo=False))
+        pool = mock.Mock(get=get)
         self.core = core.Core(self.store, self.bus, pool, mock.Mock(check=lambda _: None),
-                              mock.Mock(apply=lambda text: text))
+                              mock.Mock(apply=lambda text: text), self.registry)
+
+    async def test_each_message_goes_to_its_amministratore(self):
+        self.registry.tenants[3] = tenant(3)
+        await self.core.handle(queued(inbound(user_id=3)))
+        self.assertEqual(self.asked, [(3, "wa-39333")])
+        self.assertEqual(self.bus.outbound[0].user_id, 3)  # la risposta parte con il suo bot o numero
+        self.assertEqual([r["user_id"] for r in self.store.rows.values()], [3])
+
+    async def test_unknown_or_disabled_amministratore_never_reaches_pi(self):
+        for i, user_id in enumerate((0, 2, 99)):
+            m = inbound(id=f"whatsapp:x:{i}", user_id=user_id)
+            await self.core.handle(queued(m))
+            self.assertEqual((self.store.rows[m.id]["status"], self.store.rows[m.id]["text"]), ("blocked", None))
+        self.assertEqual((self.session.prompts, self.bus.outbound), ([], []))
+
+    async def test_messages_queued_before_the_upgrade_go_to_the_legacy_owner(self):
+        m = inbound(user_id=None)
+        await self.core.handle(queued(m))
+        self.assertEqual(self.store.rows[m.id]["status"], "blocked")  # nessuno ha ereditato i dati
+        self.registry.legacy_owner = 1
+        m = inbound(id="whatsapp:x:2", user_id=None)
+        await self.core.handle(queued(m))
+        self.assertEqual((self.asked, self.bus.outbound[0].user_id), ([(1, "wa-39333")], 1))
+
+    async def test_rate_limit_is_per_amministratore(self):
+        self.core.rate_limiter = mock.Mock(check=mock.Mock(return_value=None))
+        await self.core.handle(queued(inbound()))
+        self.core.rate_limiter.check.assert_called_once_with((1, "39333"))
 
     async def test_answered_and_queued(self):
         m = inbound()
@@ -258,7 +293,7 @@ class EchoChannel(Channel):
     source = "web"
 
     def __init__(self, bus, error=None):
-        super().__init__(bus)
+        super().__init__(bus, registry(tenant(1)))
         self.error = error
         self.sent = []
 
@@ -292,6 +327,12 @@ class TestChannel(unittest.IsolatedAsyncioTestCase):
         await EchoChannel(bus, PermanentDeliveryError("bloccato")).handle_outbound(queued_out())
         self.assertEqual([e for _, e in bus.receipts], ["1000 tentativi falliti: rete", "bloccato"])
 
+    async def test_not_ready_waits_without_giving_up(self):
+        bus = FakeBus()
+        with self.assertRaises(NotReady):  # nak: aspetta in coda, gli altri amministratori proseguono
+            await EchoChannel(bus, NotReady("bot giù")).handle_outbound(queued_out(attempt=1000))
+        self.assertEqual(bus.receipts, [])
+
     async def test_wrong_source_or_garbage_dropped(self):
         ch = EchoChannel(FakeBus())
         await ch.handle_outbound(queued_out(source="telegram"))
@@ -315,16 +356,79 @@ def tg_update(update_id, text, chat_id=42, user_id=7, command=False):
 
 
 class TestTelegram(unittest.IsolatedAsyncioTestCase):
-    def access(self, allowed=True):
-        return mock.Mock(is_allowed=lambda user, chat: allowed)
+    def channel(self, *tenants, bot=None, bus=None, **system):
+        ch = bot_telegram.TelegramChannel(bus or FakeBus(), registry(*tenants, **system), make_bot=lambda token: bot)
+        return ch
 
-    def test_to_inbound(self):
-        m = bot_telegram.to_inbound(tg_update(1, "Ciao"), self.access())
-        self.assertEqual((m.id, m.reply_to, m.chat_id, m.text, m.sender, m.sender_name),
-                         ("telegram:42:10", "telegram:42", "42", "Ciao", "7", "Anna"))
-        blocked = bot_telegram.to_inbound(tg_update(1, "Ciao"), self.access(False))
-        self.assertEqual((blocked.allowed, blocked.text, blocked.notify_blocked), (False, None, True))
-        self.assertIsNone(bot_telegram.to_inbound(tg_update(1, "/start", command=True), self.access()))
+    def bot(self, bot, owner=1, bus=None):
+        """Il bot riservato all'amministratore 1, già creato ma non avviato."""
+        ch = self.channel(tenant(1, TELEGRAM_ENABLED="true", BOT_API_KEY="1:a"), bot=bot, bus=bus)
+        b = ch.bots[owner] = bot_telegram.TelegramBot(ch, owner, "1:a", bot)
+        return ch, b
+
+    def test_reserved_bot(self):
+        r = registry(tenant(1, TELEGRAM_ENABLED="true", BOT_API_KEY="1:a"),
+                     tenant(2, TELEGRAM_ENABLED="true", BOT_API_KEY="2:b", ALLOWED_USER_IDS="8"))
+        m = bot_telegram.to_inbound(tg_update(1, "Ciao"), r, 1)
+        self.assertEqual((m.id, m.reply_to, m.chat_id, m.text, m.sender, m.sender_name, m.user_id),
+                         ("telegram:1:42:10", "telegram:42", "42", "Ciao", "7", "Anna", 1))
+        blocked = bot_telegram.to_inbound(tg_update(1, "Ciao"), r, 2)
+        self.assertEqual((blocked.allowed, blocked.text, blocked.notify_blocked, blocked.user_id), (False, None, True, 2))
+        self.assertNotEqual(m.id, blocked.id)  # stesso numero di messaggio su due bot: non è un doppione
+        self.assertIsNone(bot_telegram.to_inbound(tg_update(1, "/start", command=True), r, 1))
+
+    def test_shared_bot_uses_the_sender_id(self):
+        r = registry(tenant(1, TELEGRAM_ENABLED="true", ALLOWED_USER_IDS="7"),
+                     tenant(2, TELEGRAM_ENABLED="true", ALLOWED_USER_IDS="8", ALLOWED_CHAT_IDS="-5"),
+                     tenant(3, TELEGRAM_ENABLED="true"))  # nessun elenco: sul bot comune non è di nessuno
+        self.assertEqual(bot_telegram.to_inbound(tg_update(1, "x", user_id=7), r).user_id, 1)
+        self.assertEqual(bot_telegram.to_inbound(tg_update(1, "x", user_id=8), r).user_id, 2)
+        self.assertEqual(bot_telegram.to_inbound(tg_update(1, "x", user_id=7, chat_id=-5), r).user_id, 2)  # gruppo
+        unknown = bot_telegram.to_inbound(tg_update(1, "x", user_id=9), r)
+        self.assertEqual((unknown.user_id, unknown.allowed, unknown.text), (0, False, None))
+
+    async def test_bots_follow_the_settings(self):
+        ch = self.channel(tenant(1, TELEGRAM_ENABLED="true", BOT_API_KEY="1:a"), bot=self.fake_bot(),
+                          TELEGRAM_ENABLED="true", BOT_API_KEY="9:z")
+        with mock.patch.object(bot_telegram.TelegramBot, "run", lambda b: b.stop.wait()):
+            await ch.sync()
+            self.assertEqual({k: b.token for k, b in ch.bots.items()}, {1: "1:a", bot_telegram.SHARED: "9:z"})
+            first = ch.bots[1]
+            ch.registry.tenants[1].values["BOT_API_KEY"] = "1:nuovo"
+            ch.registry.system["TELEGRAM_ENABLED"] = "false"
+            await ch.sync()
+            self.assertEqual({k: b.token for k, b in ch.bots.items()}, {1: "1:nuovo"})
+            self.assertTrue(first.task.done())
+            ch.registry.tenants.clear()
+            await ch.sync()
+            self.assertEqual(ch.bots, {})
+
+    async def test_malformed_token_does_not_stop_the_others(self):
+        def make(token):
+            if token == "rotto":
+                raise InvalidToken("no")
+            return self.fake_bot()
+        ch = self.channel(tenant(1, TELEGRAM_ENABLED="true", BOT_API_KEY="rotto"),
+                          tenant(2, TELEGRAM_ENABLED="true", BOT_API_KEY="2:b"))
+        ch.make_bot = make
+        with mock.patch.object(bot_telegram.TelegramBot, "run", lambda b: b.stop.wait()):
+            await ch.sync()
+            self.assertEqual(list(ch.bots), [2])
+            ch.registry.tenants.clear()
+            await ch.sync()
+
+    async def test_reply_uses_the_right_bot(self):
+        own, shared = self.fake_bot(), self.fake_bot()
+        ch = self.channel(tenant(1, TELEGRAM_ENABLED="true", BOT_API_KEY="1:a"), tenant(2, TELEGRAM_ENABLED="true"))
+        for owner, bot in ((1, own), (bot_telegram.SHARED, shared)):
+            ch.bots[owner] = bot_telegram.TelegramBot(ch, owner, "t", bot)
+            ch.bots[owner].state = "open"
+        for user_id, bot in ((1, own), (2, shared), (0, shared)):
+            bot.send_message.reset_mock()
+            await ch.deliver(Outbound("r", "i", "telegram:42", "42", "ciao", user_id=user_id))
+            bot.send_message.assert_awaited_once()
+        with self.assertRaises(PermanentDeliveryError):
+            await ch.deliver(Outbound("r", "i", "telegram:42", "42", "ciao", user_id=99))
 
     def fake_bot(self, initialize_effects=(None,)):
         bot = mock.MagicMock(username="condominio_bot")
@@ -335,18 +439,18 @@ class TestTelegram(unittest.IsolatedAsyncioTestCase):
 
     async def test_connect_retries_after_timeout(self):
         bot = self.fake_bot([TimedOut(), NetworkError("rete"), None])
-        ch = bot_telegram.TelegramChannel(FakeBus(), bot, self.access())
+        _, ch = self.bot(bot)
         with mock.patch.object(bot_telegram, "RETRY_MIN", 0):
             self.assertTrue(await ch.connect(asyncio.Event()))
         self.assertEqual(bot.initialize.await_count, 3)
         self.assertEqual(ch.status(), {"state": "open", "username": "condominio_bot"})
-        self.assertTrue(ch.ready())
 
     async def test_invalid_token_keeps_replies_queued(self):
-        ch = bot_telegram.TelegramChannel(FakeBus(), self.fake_bot([InvalidToken("token errato")]), self.access())
+        channel, ch = self.bot(self.fake_bot([InvalidToken("token errato")]))
         self.assertFalse(await ch.connect(asyncio.Event()))
         self.assertEqual(ch.status()["state"], "error")
-        self.assertFalse(ch.ready())  # le risposte restano in coda finché il token non viene corretto
+        with self.assertRaises(NotReady):
+            channel.bot_for(1)  # le risposte restano in coda finché il token non viene corretto
 
     async def test_offset_advances_only_after_queueing(self):
         bus = FakeBus()
@@ -362,7 +466,7 @@ class TestTelegram(unittest.IsolatedAsyncioTestCase):
             return [tg_update(5, "uno"), tg_update(6, "due")] if offset in (None, 5) else []
 
         bot.get_updates = get_updates
-        ch = bot_telegram.TelegramChannel(bus, bot, self.access())
+        _, ch = self.bot(bot, bus=bus)
         with mock.patch.object(bot_telegram, "RETRY_MIN", 0):
             await ch.poll(stop)
         # Primo giro: la coda non risponde, l'offset non avanza; secondo giro: tutto in coda
@@ -371,9 +475,10 @@ class TestTelegram(unittest.IsolatedAsyncioTestCase):
 
     async def test_deliver_splits_and_detects_blocked_user(self):
         bot = self.fake_bot()
-        ch = bot_telegram.TelegramChannel(FakeBus(), bot, self.access())
+        ch, b = self.bot(bot)
+        b.state = "open"
         out = Outbound(id="reply:telegram:42:1", in_reply_to="telegram:42:1", reply_to="telegram:42", chat_id="42",
-                       text="y" * (bot_telegram.MAX_REPLY_CHARS + 1))
+                       user_id=1, text="y" * (bot_telegram.MAX_REPLY_CHARS + 1))
         await ch.deliver(out)
         self.assertEqual([len(c.kwargs["text"]) for c in bot.send_message.await_args_list],
                          [bot_telegram.MAX_REPLY_CHARS, 1])
@@ -383,26 +488,61 @@ class TestTelegram(unittest.IsolatedAsyncioTestCase):
 
 
 class TestWhatsApp(unittest.IsolatedAsyncioTestCase):
-    def test_to_inbound(self):
-        access = mock.Mock(is_allowed=lambda s: s == "39333")
-        ok = bot_whatsapp.to_inbound({"id": "M1", "jid": "39333@s.whatsapp.net", "sender": "39333", "name": "M",
-                                      "text": "Ciao"}, access)
-        self.assertEqual((ok.id, ok.reply_to, ok.chat_id, ok.text),
-                         ("whatsapp:39333@s.whatsapp.net:M1", "whatsapp:39333@s.whatsapp.net", "wa-39333", "Ciao"))
-        blocked = bot_whatsapp.to_inbound({"id": "M2", "jid": "39444@s.whatsapp.net", "sender": "39444",
-                                           "text": "Ciao"}, access)
-        self.assertEqual((blocked.allowed, blocked.text, blocked.notify_blocked), (False, None, False))
+    def setUp(self):
+        self.registry = registry(
+            tenant(1, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333"),
+            tenant(2, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39555"),
+            tenant(3, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="*", phone_number_id="777777"),
+            tenant(4, WHATSAPP_ENABLED="false", WHATSAPP_ALLOWED_SENDERS="39666"),
+            WHATSAPP_ENABLED="true", WHATSAPP_PHONE_NUMBER_ID="111111")
+
+    def inbound(self, sender, line=None):
+        event = {"id": "M1", "jid": sender + "@s.whatsapp.net", "sender": sender, "name": "M", "text": "Ciao"}
+        if line:
+            event["phone_number_id"] = line
+        return bot_whatsapp.to_inbound(event, self.registry)
+
+    def test_sender_number_decides_on_the_shared_line(self):
+        ok = self.inbound("39333")
+        self.assertEqual((ok.id, ok.reply_to, ok.chat_id, ok.text, ok.user_id),
+                         ("whatsapp:39333@s.whatsapp.net:M1", "whatsapp:39333@s.whatsapp.net", "wa-39333", "Ciao", 1))
+        self.assertEqual(self.inbound("39555", "111111").user_id, 2)
+        for sender in ("39444", "39666"):  # di nessuno; di chi ha spento WhatsApp
+            blocked = self.inbound(sender, "111111")
+            self.assertEqual((blocked.user_id, blocked.allowed, blocked.text, blocked.notify_blocked), (0, False, None, False))
+
+    def test_reserved_line_decides_before_the_sender(self):
+        self.assertEqual(self.inbound("39333", "777777").user_id, 3)  # numero di un altro, ma scrive alla linea di 3
+        self.assertEqual(self.inbound("39999", "777777").user_id, 3)
+        self.assertEqual(self.inbound("39333", "888888").user_id, 0)
+
+    def channel(self):
+        ch = bot_whatsapp.WhatsAppChannel(FakeBus(), self.registry, mock.Mock(stopped=lambda key: False))
+        ch.provider = "baileys"
+        ch.bridge = mock.Mock(send=mock.AsyncMock(), status={"state": "open"})
+        return ch
 
     async def test_deliver_converts_bold(self):
-        ch = bot_whatsapp.WhatsAppChannel(FakeBus(), mock.Mock(configured=True))
-        ch.bridge = mock.Mock(send=mock.AsyncMock(), status={"state": "open"})
+        ch = self.channel()
         out = Outbound(id="r", in_reply_to="i", reply_to="whatsapp:39333@s.whatsapp.net", chat_id="wa-39333",
-                       text="Il **6 novembre**")
+                       text="Il **6 novembre**", user_id=1)
         await ch.deliver(out)
-        ch.bridge.send.assert_awaited_once_with("39333@s.whatsapp.net", "Il *6 novembre*")
+        ch.bridge.send.assert_awaited_once_with("39333@s.whatsapp.net", "Il *6 novembre*", "")
         self.assertTrue(ch.ready())
         ch.bridge.status = {"state": "qr"}
         self.assertFalse(ch.ready())  # scollegato: le risposte aspettano in coda
+
+    async def test_reply_from_the_right_line(self):
+        ch = self.channel()
+        ch.provider = "cloud"
+        ch.bridge.line_ready = lambda line: line != "111111"
+        out = lambda uid: Outbound("r", "i", "whatsapp:39333", "wa-39333", "ok", user_id=uid)  # noqa: E731
+        await ch.deliver(out(3))
+        ch.bridge.send.assert_awaited_once_with("39333", "ok", "777777")
+        with self.assertRaises(NotReady):  # la linea comune è giù: aspetta, senza fermare la 3
+            await ch.deliver(out(1))
+        with self.assertRaises(PermanentDeliveryError):
+            await ch.deliver(out(4))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 # NATS payloads
 
+> **`user_id`.** Messaggi in arrivo, risposte, eventi e bozze portano l'id dell'amministratore. `0` = mittente non
+> riconosciuto su una linea comune; assente = messaggio in coda da prima del passaggio a più amministratori. Le bozze
+> sono deduplicate per coppia `user_id` + `id`. I consumatori hanno `max_ack_pending` alto (`MAX_PENDING`): i nuovi
+> tentativi di un amministratore non fermano gli altri.
+
 All inter-service traffic goes through one NATS server with JetStream (`NATS_URL`, default
 `nats://localhost:4222`; `nats://nats:4222` in Compose). The source of truth is `bus.py`. Every
 payload is UTF-8 JSON (`ensure_ascii=False`); timestamps are ISO-8601 UTC with seconds precision

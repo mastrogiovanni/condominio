@@ -4,8 +4,6 @@
   const PAGES = [
     { id: 'home', href: './', label: 'Home',
       icon: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z' },
-    { id: 'whatsapp', href: 'whatsapp', label: 'WhatsApp',
-      icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z' },
     { id: 'conversazioni', href: 'conversazioni', label: 'Conversazioni',
       icon: 'M4 5h16v11H8l-4 4zM8 9h8M8 12h5' },
     { id: 'condomini', href: 'condomini', label: 'Per condomino',
@@ -14,6 +12,8 @@
       icon: 'M4 6h16M4 12h16M4 18h10M18 16l2 2-2 2' },
     { id: 'documenti', href: 'documenti', label: 'Documenti',
       icon: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
+    { id: 'configurazione', href: 'configurazione', label: 'Impostazioni',
+      icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6' },
   ];
   const current = document.body.dataset.page;
   const side = document.getElementById('side');
@@ -60,7 +60,25 @@
   const status = document.createElement('div');
   status.className = 'status';
   status.setAttribute('aria-live', 'polite');
+  const exit = document.createElement('a');
+  exit.href = 'login';
+  const exitLabel = document.createElement('span');
+  exitLabel.textContent = 'Esci';
+  exit.append(icon('M15 4h4v16h-4M10 8l-4 4 4 4M6 12h9'), exitLabel);
+  exit.addEventListener('click', async (e) => {
+    e.preventDefault();
+    try { await fetch('api/logout', { method: 'POST' }); } finally { location.href = 'login'; }
+  });
+  nav.append(exit);
   side.replaceChildren(brand, nav, status);
+
+  // Sessione scaduta: qualunque pagina torna all'accesso
+  const plainFetch = window.fetch;
+  window.fetch = async (...args) => {
+    const res = await plainFetch(...args);
+    if (res.status === 401) location.href = 'login';
+    return res;
+  };
 
   const STATE = {
     open: ['on', 'collegato'], qr: ['warn', 'da collegare'], connecting: ['warn', 'in connessione'],
@@ -82,6 +100,7 @@
 
   // Le pagine che leggono già lo stato possono passarlo qui ed evitare una seconda richiesta
   window.adminStatus = function (s) {
+    if (s.nome) name.textContent = s.nome;
     status.replaceChildren(
       row('Telegram', s.telegram && s.telegram.state),
       row('WhatsApp', s.state),

@@ -1,5 +1,5 @@
 # Facoltativo (profilo "email" di compose): "make up WITH_EMAIL=1".
-# Le credenziali IMAP stanno nel Secret condominio-email-config, creato da email.toml ("make secrets").
+# Le caselle IMAP sono nelle impostazioni degli amministratori (database).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

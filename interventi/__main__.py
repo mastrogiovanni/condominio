@@ -1,7 +1,7 @@
 """Avvio del servizio: `python -m interventi`.
 
 Variabili d'ambiente:
-  DATABASE_URL                  PostgreSQL (lo stesso del sistema; tabelle nello schema "interventi")
+  DATABASE_URL                  PostgreSQL, se l'admin non ne ha scelto un altro (lo stesso del sistema; tabelle nello schema "interventi")
   INTERVENTI_ADMIN_PORT         porta dell'interfaccia di amministrazione (8090 nel container; 8092 sull'host)
   INTERVENTI_AC_PORT            porta della dashboard degli AC (8091 nel container; 8093 sull'host)
   INTERVENTI_BIND               indirizzo di ascolto (0.0.0.0 nel container; le porte pubblicate da compose
@@ -18,6 +18,8 @@ import os
 import signal
 
 from aiohttp import web
+
+from config import database_url, watch_database
 
 from . import admin, ac, db
 
@@ -52,7 +54,7 @@ async def main():
     if admin_password and len(admin_password) < 10:
         raise SystemExit("INTERVENTI_ADMIN_PASSWORD deve avere almeno 10 caratteri")
 
-    pool = await db.connect(env("DATABASE_URL", ""))
+    pool = await db.connect(database_url())
     runners = []
     for app, port, nome in (
             (admin.make_app(pool, password=admin_password, url_ac=env("INTERVENTI_AC_URL", ""),
@@ -72,8 +74,10 @@ async def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     job = asyncio.create_task(periodic(pool, stop))
+    watcher = asyncio.create_task(watch_database(stop))
     await stop.wait()
     log.info("Arresto")
+    watcher.cancel()
     await job
     for runner in runners:
         await runner.cleanup()

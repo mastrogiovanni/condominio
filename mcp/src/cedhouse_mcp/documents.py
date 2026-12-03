@@ -25,6 +25,7 @@ Il controllo di chi può vedere un documento resta a chi chiama `get()` (server.
 richiesta: l'archivio non decide i permessi.
 
 Variabili d'ambiente:
+  CONDOMINIO_REDIS_PREFIX      prefisso delle chiavi, uno per amministratore (default "documento")
   REDIS_URL                    es. redis://redis:6379/0 (vuota: nessun archivio, solo conversione)
   CONDOMINIO_DOCUMENTS_DIR     cartella dei file (default: CEDHOUSE_DOWNLOAD_DIR)
   OPENROUTER_API_KEY           chiave per la conversione in Markdown
@@ -61,7 +62,8 @@ MAX_ACCESSI = 1000
 LOCK_TTL = 600
 LOCK_WAIT = 200.0
 LOCK_POLL = 0.5
-KEY_PREFIX = "documento"
+# Un prefisso per amministratore (lo passa pi_harness): i documenti di uno studio non si vedono dagli altri
+KEY_PREFIX = os.environ.get("CONDOMINIO_REDIS_PREFIX") or "documento"
 
 TEXT_EXT = {".md", ".markdown", ".txt", ".csv"}
 IMAGE_MIME = {"image/png", "image/jpeg", "image/gif", "image/webp"}

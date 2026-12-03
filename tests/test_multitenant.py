@@ -1,0 +1,508 @@
+"""Amministratori e impostazioni su un PostgreSQL vero (INTERVENTI_TEST_DATABASE_URL, lo imposta
+tests/run.sh): unicità dei numeri, interfaccia dell'admin, accessi, importazione da .env."""
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import asyncpg
+from aiohttp.test_utils import TestClient, TestServer
+
+import admin
+import config
+import dashboard
+import documenti_redis
+import pi_harness
+import tenants
+from impostazioni import SISTEMA, UTENTE
+from store import Store
+
+URL = os.getenv("INTERVENTI_TEST_DATABASE_URL")
+
+ENV = {"PI_PROVIDER": "openrouter", "PI_MODEL": "openrouter/x/y", "OPENROUTER_API_KEY": "sk-or-1", "BOT_API_KEY": "123456:" + "A" * 35,
+       "WHATSAPP_PROVIDER": "cloud", "WHATSAPP_ACCESS_TOKEN": "tok", "WHATSAPP_PHONE_NUMBER_ID": "111111",
+       "WHATSAPP_APP_SECRET": "a" * 32, "WHATSAPP_VERIFY_TOKEN": "v", "WHATSAPP_ALLOWED_SENDERS": "+39 333 1234567,393400000000",
+       "WEBCHAT_ACCESS_CODE": "K7P2Q", "CEDHOUSE_BASE_URL": "https://x.cedhousesuite.it", "CEDHOUSE_USERNAME": "u",
+       "CEDHOUSE_PASSWORD": "p", "COMPOSE_PROFILES": "email", "LOG_LEVEL": "WARNING", "RATE_LIMIT_DAILY": "zero"}
+TOML = '[imap]\nhost="imaps.aruba.it"\nport=993\nusername="a@b.it"\npassword="imap"\n[draft]\nfrom="Studio <a@b.it>"\n'
+
+
+class SplitLegacyTest(unittest.TestCase):
+    def test_split(self):
+        system, user, line, notes = admin.split_legacy(ENV, TOML, "# Contatti\n\n- Tel. 06")
+        self.assertEqual((system["PI_MODEL"], system["WHATSAPP_APP_SECRET"], system["LOG_LEVEL"], line),
+                         ("openrouter/x/y", "a" * 32, "WARNING", ""))
+        self.assertEqual((user["WHATSAPP_ALLOWED_SENDERS"], user["email.password"], user["EMAIL_ENABLED"], user["CONTATTI"]),
+                         ("393331234567,393400000000", "imap", "true", "- Tel. 06"))
+        # Il bot Telegram esistente resta di questo amministratore, non diventa comune
+        self.assertEqual((user["BOT_API_KEY"], user["TELEGRAM_ENABLED"]), (ENV["BOT_API_KEY"], "true"))
+        self.assertNotIn("BOT_API_KEY", system)
+        # Accesi se la variabile mancava, come nella versione precedente
+        self.assertEqual((user["WEBCHAT_ENABLED"], user["CEDHOUSE_ENABLED"], user["WHATSAPP_ENABLED"]), ("true",) * 3)
+        self.assertNotIn("RATE_LIMIT_DAILY", system)
+        self.assertEqual(len(notes), 1)
+
+    def test_star_becomes_a_reserved_number(self):
+        system, user, line, _ = admin.split_legacy({**ENV, "WHATSAPP_ALLOWED_SENDERS": "*"})
+        self.assertEqual((line, user["WHATSAPP_ALLOWED_SENDERS"]), ("111111", "*"))
+        self.assertNotIn("WHATSAPP_PHONE_NUMBER_ID", system)
+        _, user, line, _ = admin.split_legacy({**ENV, "WHATSAPP_ALLOWED_SENDERS": "*", "WHATSAPP_PROVIDER": "baileys"})
+        self.assertEqual((line, "WHATSAPP_ALLOWED_SENDERS" in user), ("", False))
+
+
+def env_dir(test) -> str:
+    """Cartella temporanea per .env e per la copia dei servizi."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    for p in (mock.patch.object(config, "SYSTEM_DIR", os.path.join(tmp.name, "sistema")),
+              mock.patch.object(config, "ENV_FILE", os.path.join(tmp.name, ".env"))):
+        p.start()
+        test.addCleanup(p.stop)
+    return tmp.name
+
+
+class EnvFileTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = env_dir(self)
+
+    def put(self, text):
+        with open(config.ENV_FILE, "w") as f:
+            f.write(text)
+
+    def text(self):
+        with open(config.ENV_FILE) as f:
+            return f.read()
+
+    def test_quoting_round_trip(self):
+        values = ["semplice", "con spazio", "a$b#c", "x'y", 'q"uote\\s', "*", "https://x.y/z?a=1", "${HOME}", "scrypt$1$2$ab"]
+        config.write_env({f"K{i}": v for i, v in enumerate(values)})
+        self.assertEqual(list(config.read_env().values()), values)
+        for bad in ("a\nb", "x'$y", "a\\$b"):
+            with self.assertRaises(ValueError):
+                config.write_env({"K0": bad})
+        self.assertEqual(config.read_env()["K0"], "semplice")
+
+    def test_only_the_given_keys_change(self):
+        self.put("# mio commento\nNGROK_AUTHTOKEN='x y'\n\nPI_MODEL=vecchio\n# fine\nLOG_LEVEL=INFO")
+        config.write_env({"PI_MODEL": "nuovo", "LOG_LEVEL": "", "PI_PROVIDER": "openai"})
+        self.assertEqual(self.text(), "# mio commento\nNGROK_AUTHTOKEN='x y'\n\nPI_MODEL=nuovo\n# fine\nPI_PROVIDER=openai\n")
+        self.assertEqual(os.stat(config.ENV_FILE).st_mode & 0o777, 0o600)
+        self.assertIn("vecchio", open(config.ENV_FILE + ".bak").read())
+
+    def test_duplicates_become_one(self):
+        self.put("A=1\nA=2\n")
+        config.write_env({"A": "3"})
+        self.assertEqual(self.text(), "A=3\n")
+
+    def test_copy_for_the_services(self):
+        self.put("PI_MODEL=a\nADMIN_PASSWORD_HASH='h'\n")
+        self.assertEqual(config.read_system()["PI_MODEL"], "a")  # admin mai partito: si legge .env
+        self.assertTrue(config.publish())
+        self.assertFalse(config.publish())
+        self.assertNotIn("ADMIN_PASSWORD_HASH", config.read_system())
+        self.put("PI_MODEL=b\nMAX_MESSAGE_CHARS=boh\n")  # modifica a mano, con un errore
+        self.assertTrue(config.publish())
+        self.assertEqual(tenants.load_system(), {"PI_MODEL": "b"})
+
+    def test_database_url(self):
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://predefinito"}):
+            self.assertEqual(config.database_url(), "postgresql://predefinito")
+            config.write_env({"DB_HOST": "h", "DB_PORT": "5433", "DB_NAME": "n", "DB_USER": "u@x", "DB_PASSWORD": "p/w:@"})
+            self.assertEqual(config.database_url(), "postgresql://u%40x:p%2Fw%3A%40@h:5433/n")
+
+
+@unittest.skipUnless(URL, "INTERVENTI_TEST_DATABASE_URL non impostata")
+class DbCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.dir = env_dir(self)
+        p = mock.patch.dict(os.environ, {"DATABASE_URL": URL})
+        p.start()
+        self.addCleanup(p.stop)
+        conn = await asyncpg.connect(URL)
+        await conn.execute("DROP SCHEMA IF EXISTS gestione CASCADE; DROP SCHEMA IF EXISTS interventi CASCADE; "
+                           "DROP TABLE IF EXISTS messages")
+        await conn.close()
+        self.registry = tenants.Registry()
+        await self.registry.connect(URL)
+        self.addAsyncCleanup(self.registry.close)
+
+    async def user(self, username, **values):
+        async with self.registry.pool.acquire() as conn:
+            uid, pw = await admin.create_user(conn, {"nome": username.title(), "username": username, "password": "password-" + username})
+        if values:
+            await self.save(uid, **values)
+        await self.registry.refresh()
+        return uid
+
+    async def save(self, uid, **values):
+        async with self.registry.pool.acquire() as conn:
+            await tenants.save_user(conn, uid, values)
+        await self.registry.refresh()
+
+    async def system(self, **values):
+        async with self.registry.pool.acquire() as conn:
+            await tenants.set_system(conn, values)
+        await self.registry.refresh()
+
+    async def state(self, **values):
+        async with self.registry.pool.acquire() as conn:
+            await tenants.set_state(conn, values)
+        await self.registry.refresh()
+
+    async def line(self, uid, value):
+        async with self.registry.pool.acquire() as conn:
+            await tenants.set_line(conn, uid, value)
+        await self.registry.refresh()
+
+
+class RegistryTest(DbCase):
+    async def test_new_database_never_reuses_ids(self):
+        """Cartelle, Redis e coda restano se si cambia database: un id ripetuto darebbe i dati di un altro."""
+        a = await self.user("rossi")
+        async with self.registry.pool.acquire() as conn:
+            await conn.execute("DROP SCHEMA gestione CASCADE; DROP SCHEMA interventi CASCADE")
+            await tenants.ensure_schema(conn)
+            await tenants.ensure_schema(conn)  # ripetibile
+        b = await self.user("bianchi")
+        c = await self.user("verdi")
+        self.assertGreater(b, a)
+        self.assertEqual(c, b + 1)
+
+    async def test_number_belongs_to_one_amministratore(self):
+        a = await self.user("rossi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333,39334")
+        b = await self.user("bianchi")
+        with self.assertRaises(tenants.Conflitto) as cm:
+            await self.save(b, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39555,39333")
+        self.assertEqual(cm.exception.key, "WHATSAPP_ALLOWED_SENDERS")
+        self.assertNotIn("rossi", str(cm.exception).lower())  # non si rivela di chi è
+        # Niente a metà: né le impostazioni né i numeri sono cambiati
+        await self.registry.refresh()
+        self.assertEqual(self.registry.get(b).get("WHATSAPP_ALLOWED_SENDERS"), "")
+        self.assertEqual(self.registry.whatsapp_route("39333", None)[0].id, a)
+        self.assertIsNone(self.registry.owner_of_number("whatsapp", "39555"))
+        # Spento, il numero torna libero
+        await self.save(a, WHATSAPP_ENABLED="false", WHATSAPP_ALLOWED_SENDERS="39333")
+        await self.save(b, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333")
+        self.assertEqual(self.registry.whatsapp_route("39333", None)[0].id, b)
+
+    async def test_concurrent_claims(self):
+        ids = [await self.user(f"amm{i}") for i in range(4)]
+        results = await asyncio.gather(*(self.save(i, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333,39444")
+                                         for i in ids), return_exceptions=True)
+        self.assertEqual(sum(r is None for r in results), 1)
+        self.assertEqual(sum(isinstance(r, tenants.Conflitto) for r in results), 3)
+
+    async def test_reserved_line(self):
+        a = await self.user("rossi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333")
+        b = await self.user("bianchi")
+        await self.system(WHATSAPP_PROVIDER="cloud", WHATSAPP_PHONE_NUMBER_ID="111111")
+        await self.line(b, "222222")
+        # Sulla sua linea può rispondere a chi è anche di un altro
+        await self.save(b, WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333")
+        self.assertEqual(self.registry.whatsapp_route("39333", "222222")[0].id, b)
+        self.assertEqual(self.registry.whatsapp_route("39333", "111111")[0].id, a)
+        self.assertEqual(self.registry.whatsapp_lines(), {"111111", "222222"})
+        self.assertEqual((self.registry.whatsapp_line(self.registry.get(a)), self.registry.whatsapp_line(self.registry.get(b))),
+                         ("111111", "222222"))
+        for uid, pid in ((a, "222222"), (a, "111111")):  # già di un altro; è quella comune
+            with self.assertRaises(tenants.Conflitto):
+                await self.line(uid, pid)
+        with self.assertRaises(tenants.Conflitto):  # senza la sua linea i numeri si scontrano
+            await self.line(b, "")
+
+    async def test_same_bot_cannot_be_used_twice(self):
+        await self.user("rossi", TELEGRAM_ENABLED="true", BOT_API_KEY="1:a")
+        b = await self.user("bianchi")
+        with self.assertRaises(tenants.Conflitto):
+            await self.save(b, BOT_API_KEY="1:a")
+        async with self.registry.pool.acquire() as conn:
+            with self.assertRaises(tenants.Conflitto):
+                await tenants.check_system(conn, {"BOT_API_KEY": "1:a"})
+
+    async def test_change_is_seen_at_once_by_other_services(self):
+        a = await self.user("rossi")
+        other = tenants.Registry({"WEBCHAT_ENABLED"})
+        await other.connect(URL)
+        self.addAsyncCleanup(other.close)
+        changed = asyncio.Event()
+        other.on_change.append(changed.set)
+        async with self.registry.pool.acquire() as conn:
+            await tenants.save_user(conn, a, {"WEBCHAT_ENABLED": "true", "email.password": "segreta"})
+        await asyncio.wait_for(changed.wait(), 5)
+        self.assertTrue(other.get(a).flag("WEBCHAT_ENABLED"))
+        self.assertEqual(other.get(a).get("email.password"), "")  # ogni servizio tiene solo le sue impostazioni
+
+    async def test_unknown_ids(self):
+        a = await self.user("rossi")
+        self.assertIsNone(self.registry.get(0))
+        self.assertIsNone(self.registry.get(None))
+        await self.state(LEGACY_OWNER=str(a))
+        self.assertEqual(self.registry.get(None).id, a)
+        self.assertIsNone(self.registry.get(0))
+        async with self.registry.pool.acquire() as conn:
+            await conn.execute("UPDATE interventi.amministratori SET attivo = false")
+        await self.registry.refresh()
+        self.assertIsNone(self.registry.get(a))
+
+    async def test_messages_before_the_upgrade(self):
+        store = Store()
+        await store.connect(URL)
+        self.addAsyncCleanup(store.close)
+        common = dict(reply_to="web:x", channel="web", chat_id="x", sender="s", sender_name=None, text="t", status="answered")
+        await store.record(msg_id="vecchio", **common)
+        await self.state(LEGACY_BEFORE="2999-01-01T00:00:00+00:00")
+        await store.record(msg_id="mio", user_id=5, **common)
+        self.assertEqual(await store.adopt(7), 1)
+        self.assertEqual(((await store.get("vecchio"))["user_id"], (await store.get("mio"))["user_id"]), (7, 5))
+
+
+class AdminTest(DbCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.admin = admin.Admin(self.registry)
+        self.client = TestClient(TestServer(admin.build_app(self.admin)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    async def call(self, method, path, body=None, status=200):
+        r = await self.client.request(method, path, **({} if body is None else {"json": body}))
+        text = await r.text()
+        self.assertEqual(r.status, status, text)
+        return json.loads(text)
+
+    async def enter(self):
+        await self.call("POST", "/api/prima-password", {"password": "password-admin"})
+
+    async def test_access(self):
+        for path in ("/api/config", "/api/amministratori", "/api/numeri", "/api/stato", "/api/schema"):
+            await self.call("GET", path, status=401)
+        r = await self.client.get("/", allow_redirects=False)
+        self.assertEqual((r.status, r.headers["Location"]), (302, "login"))
+        await self.call("POST", "/api/prima-password", {"password": "corta"}, 400)
+        await self.enter()
+        await self.call("POST", "/api/prima-password", {"password": "un'altra password"}, 409)  # solo la prima volta
+        self.assertEqual((await self.client.get("/")).status, 200)
+        await self.call("POST", "/api/logout", {})
+        await self.call("GET", "/api/config", status=401)
+        await self.call("POST", "/api/login", {"password": "sbagliata"}, 403)
+        await self.call("POST", "/api/login", {"password": "password-admin"})
+        self.assertNotIn("password-admin", open(config.ENV_FILE).read())
+
+    async def test_only_from_this_computer(self):
+        await self.enter()
+        r = await self.client.get("/api/config", headers={"Host": "admin.evil.example"})
+        self.assertEqual(r.status, 403)
+        r = await self.client.post("/api/amministratori", json={}, headers={"Origin": "http://evil.example"})
+        self.assertEqual(r.status, 403)
+        r = await self.client.post("/api/amministratori", data="x=1", headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(r.status, 403)
+
+    async def test_amministratore_session_does_not_open_the_admin(self):
+        await self.enter()
+        uid = await self.user("rossi")
+        dash = dashboard.Dashboard(self.registry, None, lambda u: {})
+        token = await dash.login("rossi", "password-rossi", "ip")
+        self.client.session.cookie_jar.clear()
+        for cookie in ("gi_sessione", "gi_admin", admin.COOKIE):
+            r = await self.client.get("/api/config", headers={"Cookie": f"{cookie}={token}"})
+            self.assertEqual(r.status, 401, cookie)
+        self.assertTrue(uid)
+
+    async def test_lifecycle_and_login(self):
+        await self.enter()
+        created = await self.call("POST", "/api/amministratori", {"nome": "Mario Rossi", "username": "Rossi"}, 201)
+        self.assertEqual(created["username"], "rossi")
+        await self.call("POST", "/api/amministratori", {"nome": "Altro", "username": "rossi"}, 409)
+        await self.call("POST", "/api/amministratori", {"nome": "Altro", "username": "../x"}, 400)
+        dash = dashboard.Dashboard(self.registry, None, mock.AsyncMock(return_value={"me": None}))
+        c = TestClient(TestServer(dashboard.build_app(dash)))
+        await c.start_server()
+        self.addAsyncCleanup(c.close)
+        self.assertEqual((await c.post("/api/login", json={"username": "rossi", "password": "no"})).status, 403)
+        self.assertEqual((await c.post("/api/login", json={"username": "rossi", "password": created["password"]})).status, 200)
+        self.assertEqual((await c.get("/api/config")).status, 401)  # prima cambia la password provvisoria
+        r = await c.post("/api/password", json={"vecchia": created["password"], "nuova": "nuova password"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual((await c.get("/api/config")).status, 200)
+        r = await c.post("/api/save", json={"values": {"CONTATTI": "Tel. 06"}})
+        self.assertTrue((await r.json())["ok"])
+        # Disattivato: esce subito
+        await self.call("PUT", f"/api/amministratori/{created['id']}", {"nome": "Mario Rossi", "attivo": False})
+        self.assertEqual((await c.get("/api/config")).status, 401)
+        self.assertEqual((await c.post("/api/login", json={"username": "rossi", "password": "nuova password"})).status, 403)
+        await self.call("DELETE", f"/api/amministratori/{created['id']}?conferma=altro", status=400)
+        await self.call("DELETE", f"/api/amministratori/{created['id']}?conferma=rossi")
+        self.assertEqual(await self.registry.pool.fetchval("SELECT count(*) FROM gestione.impostazioni"), 0)
+
+    async def test_numbers(self):
+        await self.enter()
+        a = await self.user("rossi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="393331111111")
+        b = await self.user("bianchi", WHATSAPP_ENABLED="true", TELEGRAM_ENABLED="true")
+        c = await self.user("verdi")
+        n = {"canale": "whatsapp", "numero": "+39 333 2222222", "user_id": b}
+        await self.call("POST", "/api/numeri", n)
+        await self.call("POST", "/api/numeri", {**n, "user_id": a}, 409)
+        await self.call("POST", "/api/numeri", {**n, "numero": "393339999999", "user_id": c}, 400)  # canale non attivato
+        await self.call("POST", "/api/numeri", {"canale": "telegram", "numero": "-100", "user_id": b})
+        await self.registry.refresh()
+        self.assertEqual(self.registry.get(b).get("WHATSAPP_ALLOWED_SENDERS"), "393332222222")
+        self.assertEqual(self.registry.get(b).get("ALLOWED_CHAT_IDS"), "-100")
+        data = await self.call("GET", "/api/numeri")
+        self.assertEqual({(x["numero"], x["username"]) for x in data["assegnati"]},
+                         {("393331111111", "rossi"), ("393332222222", "bianchi"), ("-100", "bianchi")})
+        await self.call("POST", "/api/numeri/togli", n)
+        await self.call("POST", "/api/numeri", {**n, "user_id": a})
+
+    async def test_unknown_senders_are_listed(self):
+        await self.enter()
+        store = Store()
+        await store.connect(URL)
+        self.addAsyncCleanup(store.close)
+        await store.record(msg_id="1", reply_to="whatsapp:39", channel="whatsapp", chat_id="wa-39", sender="39333",
+                           sender_name="Anna", text=None, status="blocked")
+        data = await self.call("GET", "/api/numeri")
+        self.assertEqual([(x["numero"], x["nome"], x["messaggi"]) for x in data["sconosciuti"]], [("39333", "Anna", 1)])
+
+    async def test_system_settings(self):
+        await self.enter()
+        r = await self.call("POST", "/api/save", {"values": {"OPENROUTER_API_KEY": "sk-segreta", "LOG_LEVEL": "WARNING",
+                                                             "email.password": "x"}})
+        self.assertTrue(r["ok"])
+        data = await self.call("GET", "/api/config")
+        self.assertIn("OPENROUTER_API_KEY", data["secrets_set"])
+        self.assertIn("DB_PASSWORD", data["secrets_set"])
+        self.assertNotIn("sk-segreta", json.dumps(data))
+        await self.registry.refresh()
+        self.assertEqual(self.registry.system["OPENROUTER_API_KEY"], "sk-segreta")
+        # In .env, non nel database; le voci degli amministratori non ci finiscono
+        self.assertEqual(config.read_env()["OPENROUTER_API_KEY"], "sk-segreta")
+        self.assertNotIn("email.password", config.read_env())
+        self.assertEqual(await self.registry.pool.fetchval("SELECT count(*) FROM gestione.sistema"), 0)
+        # Un database che non risponde non si salva: si resta su quello attuale
+        r = await self.call("POST", "/api/save", {"values": {"DB_PORT": "1"}}, 422)
+        self.assertIn("DB_HOST", r["errors"])
+        self.assertNotIn("DB_HOST", config.read_env())
+        r = await self.call("POST", "/api/save", {"values": {"WEBCHAT_DEFAULT_USER": "nessuno"}}, 422)
+        self.assertIn("WEBCHAT_DEFAULT_USER", r["errors"])
+        self.assertTrue((await self.call("POST", "/api/test/database", {"values": {}}))["ok"])
+
+    async def test_opens_without_database(self):
+        a = admin.Admin(tenants.Registry())
+        c = TestClient(TestServer(admin.build_app(a)))
+        await c.start_server()
+        self.addAsyncCleanup(c.close)
+        self.assertEqual((await c.post("/api/prima-password", json={"password": "password-admin"})).status, 200)
+        self.assertFalse((await (await c.get("/api/config")).json())["database_ok"])
+        self.assertEqual((await c.get("/api/amministratori")).status, 503)
+
+    async def test_hand_edit_is_applied_without_restart(self):
+        stop = asyncio.Event()
+        task = asyncio.create_task(self.admin.follow_env(stop))
+        other = tenants.Registry()
+        await other.connect(URL)
+        self.addAsyncCleanup(other.close)
+        with open(config.ENV_FILE, "w") as f:
+            f.write("PI_MODEL=scritto-a-mano\n")
+        for _ in range(100):
+            if other.system["PI_MODEL"] == "scritto-a-mano":
+                break
+            await asyncio.sleep(0.1)
+        stop.set()
+        await task
+        self.assertEqual(other.system["PI_MODEL"], "scritto-a-mano")
+
+    async def test_save_with_database_down(self):
+        await self.enter()
+        with mock.patch.object(admin, "open_database", side_effect=admin.impostazioni.TestFailed("giù")):
+            r = await self.call("POST", "/api/save", {"values": {"PI_MODEL": "x", "PUBLIC_HOST": "a.example.org"}})
+            self.assertTrue(r["ok"])
+            await self.call("POST", "/api/save", {"values": {"DB_HOST": "altro"}}, 422)
+        env = config.read_env()
+        self.assertEqual((env["PI_MODEL"], env["PUBLIC_HOST"], "DB_HOST" in env), ("x", "a.example.org", False))
+
+    async def test_failed_import_leaves_env_alone(self):
+        await self.enter()
+        uid = await self.user("rossi")
+        await self.user("bianchi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="393331234567")
+        before = config.read_env()
+        env = "\n".join(f"{k}='{v}'" for k, v in ENV.items())
+        await self.call("POST", f"/api/amministratori/{uid}/importa", {"env": env}, 409)
+        self.assertEqual(config.read_env(), before)
+
+    async def test_import(self):
+        await self.enter()
+        uid, other = await self.user("rossi"), await self.user("bianchi")
+        env = "\n".join(f"{k}='{v}'" for k, v in ENV.items())
+        r = await self.call("POST", f"/api/amministratori/{uid}/importa",
+                            {"env": env, "email_toml": TOML, "contatti": "# C\n- Tel", "dati": True})
+        self.assertEqual(len(r["avvisi"]), 1)
+        await self.registry.refresh()
+        t, reg = self.registry.get(uid), self.registry
+        self.assertEqual((t.get("CEDHOUSE_PASSWORD"), t.get("email.from"), t.telegram_token),
+                         ("p", "Studio <a@b.it>", ENV["BOT_API_KEY"]))
+        self.assertEqual((reg.system["WEBCHAT_DEFAULT_USER"], reg.legacy_owner, reg.whatsapp_lines()), ("rossi", uid, {"111111"}))
+        self.assertEqual(reg.whatsapp_route("393331234567", "111111")[0].id, uid)
+        self.assertEqual(UTENTE.validate(t.values)["errors"], {})
+        self.assertEqual(SISTEMA.validate(reg.system)["errors"], {})
+        await self.call("POST", f"/api/amministratori/{other}/importa", {"env": "PI_MODEL=x", "dati": True}, 409)
+
+    async def test_import_with_star_twice(self):
+        await self.enter()
+        uid = await self.user("rossi")
+        env = "\n".join(f"{k}='{v}'" for k, v in {**ENV, "WHATSAPP_ALLOWED_SENDERS": "*"}.items())
+        for _ in range(2):  # ripetibile
+            await self.call("POST", f"/api/amministratori/{uid}/importa", {"env": env, "dati": True})
+        await self.registry.refresh()
+        self.assertEqual(self.registry.get(uid).phone_number_id, "111111")
+        self.assertEqual(self.registry.whatsapp_route("39999", "111111"), (self.registry.get(uid), True))
+
+
+class LegacyFilesTest(unittest.IsolatedAsyncioTestCase):
+    def test_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pi_harness, "PI_AGENT_DIR", tmp):
+            for name in ("chat-1", "chat-2"):
+                os.makedirs(os.path.join(tmp, "sessions", name))
+            os.makedirs(os.path.join(pi_harness.sessions_dir(5), "chat-2"))  # già ripartita: non si sovrascrive
+            self.assertEqual(pi_harness.adopt_legacy_sessions(5), 1)
+            self.assertEqual(pi_harness.adopt_legacy_sessions(5), 0)
+            self.assertEqual(sorted(os.listdir(pi_harness.sessions_dir(5))), ["chat-1", "chat-2"])
+
+    async def test_documents(self):
+        uid = "0" * 8 + "-0000-4000-8000-" + "0" * 12
+
+        class Redis:
+            hashes = {f"documento:{uid}": {"file_originale": f"/data/{uid}.pdf", "file_markdown": f"/data/{uid}.md"}}
+            renamed = {}
+
+            async def scan_iter(self, match, count):
+                for k in (f"documento:{uid}", f"documento:{uid}:markdown", "documento:sorgente:abc"):
+                    if k not in self.renamed:
+                        yield k.encode()
+
+            async def type(self, key):
+                return b"hash" if key.decode() in self.hashes else b"string"
+
+            async def hget(self, key, f):
+                return self.hashes[key.decode()][f].encode()
+
+            async def hset(self, key, f, v):
+                self.hashes[key.decode()][f] = v
+
+            async def renamenx(self, key, new):
+                self.renamed[key.decode()] = new
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pi_harness, "DOCUMENTS_ROOT", tmp), \
+             mock.patch.object(documenti_redis, "DOCUMENTS_ROOT", tmp):
+            open(os.path.join(tmp, f"{uid}.pdf"), "w").close()
+            r = Redis()
+            self.assertEqual(await documenti_redis.adopt(r, 5), 1)
+            self.assertEqual(r.renamed["documento:sorgente:abc"], "u5:documento:sorgente:abc")
+            self.assertEqual(r.hashes[f"documento:{uid}"]["file_originale"], os.path.join(tmp, "5", f"{uid}.pdf"))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "5", f"{uid}.pdf")))
+            self.assertEqual(await documenti_redis.adopt(r, 5), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

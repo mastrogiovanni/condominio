@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accesso · Assistente del Condominio</title>
+<link rel="stylesheet" href="admin.css">
+<style>
+  .box { max-width: 380px; margin: 12vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 26px 28px; }
+  .box h1 { font-size: 20px; margin: 0 0 4px; } .box p { margin: 0 0 14px; color: var(--muted); }
+  .box label { display: block; margin: 12px 0 4px; font-weight: 600; font-size: 14px; }
+  .box input { width: 100%; font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+  .box button { margin-top: 18px; width: 100%; font: inherit; font-weight: 600; padding: 10px; border: 0; border-radius: 8px; background: var(--accent); color: var(--panel); cursor: pointer; }
+  .box .err { color: var(--err); margin: 12px 0 0; }
+</style>
+</head>
+<body data-mode="user">
+<form class="box" id="form">
+  <h1>Assistente del Condominio</h1>
+  <p id="intro"></p>
+  <div id="fields"></div>
+  <button type="submit" id="go">Entra</button>
+  <p class="err" id="err" role="alert" hidden></p>
+</form>
+<script src="login.js"></script>
+</body>
+</html>
