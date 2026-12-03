@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Configurazione · Assistente del Condominio</title>
+<title>Dashboard · Assistente del Condominio</title>
 <link rel="stylesheet" href="configurazione.css">
+<link rel="stylesheet" href="pagine.css">
 </head>
 <body>
 <div class="layout">
   <aside class="sidebar" id="sidebar" aria-label="Menu">
     <a class="brand" href="#benvenuto">
       <span class="brand-logo">C</span>
-      <span class="brand-text"><b>Condominio</b><small>Configurazione</small></span>
+      <span class="brand-text"><b>Condominio</b><small>Dashboard</small></span>
     </a>
-    <nav class="menu" id="nav" aria-label="Sezioni della configurazione"></nav>
+    <nav class="menu" id="nav" aria-label="Sezioni"></nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
   <div class="backdrop" id="backdrop" hidden></div>
@@ -27,11 +28,13 @@
       </div>
     </header>
     <main class="content" id="page">
-      <p class="muted">Caricamento della configurazione…</p>
+      <p class="muted">Caricamento…</p>
     </main>
   </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="comune.js"></script>
+<script src="gestione.js"></script>
 <script src="configurazione.js"></script>
 </body>
 </html>

@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import dashboard
+import trascrizioni
 from tests.comune import registry, tenant
 
 ENTRIES = [
@@ -77,7 +78,7 @@ class SessionsTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_summary(self):
-        [s] = dashboard.list_sessions(self.dir)
+        [s] = trascrizioni.list_sessions(self.dir)
         self.assertEqual((s["chat"], s["file"]), ("chat-1", "s.jsonl"))
         self.assertAlmostEqual(s["cost"], 0.015)
         self.assertEqual(s["tokens"], {"input": 150, "output": 10, "cacheRead": 5, "cacheWrite": 0})
@@ -94,24 +95,24 @@ class SessionsTest(unittest.TestCase):
         with open(os.path.join(chat, "conversazione.json"), "w") as f:
             json.dump({"chiusure": [{"data": "2026-11-10T10:00:00+0100", "motivo": "inattività",
                                      "trascrizione": "s.jsonl"}]}, f)
-        by_file = {s["file"]: s for s in dashboard.list_sessions(self.dir)}
+        by_file = {s["file"]: s for s in trascrizioni.list_sessions(self.dir)}
         self.assertEqual(set(by_file), {"s.jsonl", "t.jsonl"})
         self.assertEqual(by_file["s.jsonl"]["chiusura"], {"data": "2026-11-10T10:00:00+0100", "motivo": "inattività"})
         self.assertAlmostEqual(by_file["s.jsonl"]["cost"], 0.015)
         self.assertIsNone(by_file["t.jsonl"]["chiusura"])  # conversazione in corso
-        self.assertIsNone(dashboard.read_session(self.dir, "chat-1", "conversazione.json"))
+        self.assertIsNone(trascrizioni.read_session(self.dir, "chat-1", "conversazione.json"))
 
     def test_truncated_line_is_kept_as_invalid(self):
-        entries = dashboard.read_session(self.dir, "chat-1", "s.jsonl")
+        entries = trascrizioni.read_session(self.dir, "chat-1", "s.jsonl")
         self.assertEqual(entries[-1], {"type": "invalid", "raw": "{troncata"})
 
     def test_only_session_files_are_readable(self):
         for chat, name in [("chat-1", "identita-portale.json"), ("..", "s.jsonl"), (".", "s.jsonl"),
                            ("chat-1", "../chat-1/s.jsonl"), ("chat-2", "s.jsonl")]:
-            self.assertIsNone(dashboard.read_session(self.dir, chat, name), (chat, name))
+            self.assertIsNone(trascrizioni.read_session(self.dir, chat, name), (chat, name))
 
     def test_missing_dir(self):
-        self.assertEqual(dashboard.list_sessions(os.path.join(self.dir, "assente")), [])
+        self.assertEqual(trascrizioni.list_sessions(os.path.join(self.dir, "assente")), [])
 
 
 CHAT = [
@@ -137,7 +138,7 @@ CHAT = [
 
 class ConversationTest(unittest.TestCase):
     def test_only_text_exchanged(self):
-        conv = dashboard.conversation(CHAT)
+        conv = trascrizioni.conversation(CHAT)
         self.assertEqual([(m["role"], m["text"]) for m in conv], [
             ("user", "Quanto devo pagare?"), ("bot", "Deve pagare 120 €."),
             ("user", "Grazie"), ("bot", ""), ("user", "Ci sei?")])  # l'ultima è ancora senza risposta
@@ -190,7 +191,7 @@ class PeopleTest(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def test_grouped_by_identity(self):
-        people = dashboard.list_people(self.dir)
+        people = trascrizioni.list_people(self.dir)
         self.assertEqual([p["key"] for p in people],
                          ["chat:chat-web-abc", "id:anemoni 18|rossi mario", "chat:chat-web-bad"])
         rossi = people[1]
@@ -205,17 +206,16 @@ class PeopleTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(people[2]["condominio"])  # identità illeggibile = non identificato
 
     def test_chat_conversations_in_order_with_closures(self):
-        convs = dashboard.chat_conversations(self.dir, "chat-123")
+        convs = trascrizioni.chat_conversations(self.dir, "chat-123")
         self.assertEqual([c["file"] for c in convs], ["vecchia.jsonl", "nuova.jsonl"])
         self.assertEqual(convs[0]["chiusura"]["motivo"], "inattività")
         self.assertIsNone(convs[1]["chiusura"])
         self.assertEqual([m["text"] for m in convs[0]["messages"]], ["Prima", "Risposta 1"])
         for bad in ("..", ".", "chat-assente", "chat-123/../chat-123"):
-            self.assertIsNone(dashboard.chat_conversations(self.dir, bad), bad)
+            self.assertIsNone(trascrizioni.chat_conversations(self.dir, bad), bad)
 
     async def test_http(self):
         client = await client_for(self, FakeDashboard({1: self.dir}))
-        self.assertEqual((await client.get("/condomini")).status, 200)
         people = await (await client.get("/api/people")).json()
         self.assertEqual(len(people), 3)
         self.assertNotIn("tentativi", json.dumps(people))
@@ -260,20 +260,20 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def test_identity_only(self):
-        self.assertEqual(dashboard.read_identity(self.dir, "chat-web-abc")["soggetto"], "ROSSI MARIO")
-        self.assertTrue(dashboard.clear_identity(self.dir, "chat-web-abc"))
-        self.assertFalse(dashboard.clear_identity(self.dir, "chat-web-abc"))
-        self.assertIsNone(dashboard.read_identity(self.dir, "chat-web-abc"))
+        self.assertEqual(trascrizioni.read_identity(self.dir, "chat-web-abc")["soggetto"], "ROSSI MARIO")
+        self.assertTrue(trascrizioni.clear_identity(self.dir, "chat-web-abc"))
+        self.assertFalse(trascrizioni.clear_identity(self.dir, "chat-web-abc"))
+        self.assertIsNone(trascrizioni.read_identity(self.dir, "chat-web-abc"))
         self.assertEqual(sorted(os.listdir(self.chat)), ["a.jsonl", "b.jsonl", "segnalazioni-gestendo.json"])
 
     def test_messages_only(self):
-        self.assertEqual(dashboard.clear_messages(self.dir, "chat-web-abc"), 2)
+        self.assertEqual(trascrizioni.clear_messages(self.dir, "chat-web-abc"), 2)
         self.assertEqual(sorted(os.listdir(self.chat)), ["identita-portale.json", "segnalazioni-gestendo.json"])
 
     def test_invalid_chat_names(self):
         for chat in ("..", ".", "chat-", "altro", "chat-../x", "chat-assente"):
-            self.assertIsNone(dashboard.clear_messages(self.dir, chat), chat)
-            self.assertIsNone(dashboard.clear_identity(self.dir, chat), chat)
+            self.assertIsNone(trascrizioni.clear_messages(self.dir, chat), chat)
+            self.assertIsNone(trascrizioni.clear_identity(self.dir, chat), chat)
 
     async def _client(self, pool):
         return await client_for(self, FakeDashboard({1: self.dir}, pool))
@@ -299,16 +299,32 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_api_shows_identity_and_conversation(self):
         client = await self._client(FakePool())
-        data = await (await client.get("/api/sessions/chat-web-abc/a.jsonl")).json()
-        self.assertEqual(data["identity"]["condominio"], "Anemoni 18")
-        self.assertTrue(data["can_clear"])
         conv = await (await client.get("/api/conversations/chat-web-abc/a.jsonl")).json()
+        self.assertEqual(conv["identity"]["condominio"], "Anemoni 18")
+        self.assertTrue(conv["can_clear"])
         self.assertEqual(conv["messages"][0]["text"], "Quanto devo pagare?")
-        for page in ("/", "/configurazione", "/sessioni", "/conversazioni", "/admin.css", "/admin.js"):
+        for page in ("/", "/accesso.css", "/pagine.css", "/comune.js", "/gestione.js", "/configurazione.js"):
             self.assertEqual((await client.get(page)).status, 200, page)
-        for missing in ("/api/messages", "/home.html", "/dashboard.py", "/admin.html", "/whatsapp"):
+        for missing in ("/api/messages", "/configurazione.html", "/dashboard.py", "/sessioni.js", "/amministrazione.js", "/whatsapp"):
             self.assertEqual((await client.get(missing)).status, 404, missing)
-        self.assertIn("text/css", (await client.get("/admin.css")).headers["Content-Type"])
+        self.assertIn("text/css", (await client.get("/pagine.css")).headers["Content-Type"])
+        for old, new in (("/configurazione", "./"), ("/conversazioni", "./#conversazioni"),
+                         ("/condomini", "./#condomini"), ("/documenti", "./#documenti")):
+            r = await client.get(old, allow_redirects=False)
+            self.assertEqual((r.status, r.headers["Location"]), (302, new), old)
+
+    async def test_costs_and_internals_are_only_for_the_admin(self):
+        with open(os.path.join(self.chat, "c.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(e) for e in ENTRIES) + "\n")
+        client = await self._client(FakePool())
+        for path in ("/sessioni", "/api/sessions", "/api/sessions/chat-web-abc/c.jsonl"):
+            self.assertEqual((await client.get(path)).status, 404, path)
+        listed = await (await client.get("/api/conversations")).json()
+        self.assertEqual({tuple(sorted(c)) for c in listed},
+                         {("chat", "chiusura", "file", "first_request", "updated", "user_messages")})
+        detail = await (await client.get("/api/conversations/chat-web-abc/c.jsonl")).text()
+        for hidden in ("cost", "usage", "toolCall", "m1"):
+            self.assertNotIn(hidden, detail)
 
 
 class IsolationTest(unittest.IsolatedAsyncioTestCase):
@@ -328,20 +344,20 @@ class IsolationTest(unittest.IsolatedAsyncioTestCase):
     async def test_sees_only_own_data(self):
         for me, other in ((1, 2), (2, 1)):
             c = await client_for(self, self.dash, me)
-            self.assertEqual([s["chat"] for s in await (await c.get("/api/sessions")).json()], [f"chat-web-{me}"])
+            self.assertEqual([s["chat"] for s in await (await c.get("/api/conversations")).json()], [f"chat-web-{me}"])
             self.assertEqual((await c.get("/api/status")).status, 200)
             self.assertEqual((await (await c.get("/api/status")).json())["user"], me)
-            for path in (f"/api/sessions/chat-web-{other}/a.jsonl", f"/api/conversations/chat-web-{other}/a.jsonl",
-                         f"/api/chats/chat-web-{other}/conversation", f"/api/sessions/..%2f{other}%2fchat-web-{other}/a.jsonl"):
+            for path in (f"/api/conversations/chat-web-{other}/a.jsonl",
+                         f"/api/chats/chat-web-{other}/conversation", f"/api/conversations/..%2f{other}%2fchat-web-{other}/a.jsonl"):
                 self.assertEqual((await c.get(path)).status, 404, path)
             self.assertEqual((await c.delete(f"/api/chats/chat-web-{other}/messages")).status, 404)
         self.assertEqual(self.pool.calls, [])
 
     async def test_login_required(self):
         c = await client_for(self, self.dash, 0)
-        for path in ("/api/status", "/api/sessions", "/api/people", "/api/documents", "/api/config", "/api/schema"):
+        for path in ("/api/status", "/api/conversations", "/api/people", "/api/documents", "/api/config", "/api/schema"):
             self.assertEqual((await c.get(path)).status, 401, path)
-        for path in ("/", "/sessioni", "/configurazione", "/configurazione.js"):
+        for path in ("/", "/conversazioni", "/configurazione", "/configurazione.js"):
             r = await c.get(path, allow_redirects=False)
             self.assertEqual((r.status, r.headers["Location"]), (302, "login"), path)
         for path in ("/api/save", "/api/check", "/api/test/email", "/api/password"):
@@ -352,12 +368,12 @@ class IsolationTest(unittest.IsolatedAsyncioTestCase):
         c = await client_for(self, self.dash, 1)
         self.dash.registry.tenants[1].attivo = False
         self.dash.registry.refresh = mock.AsyncMock()
-        self.assertEqual((await c.get("/api/sessions")).status, 401)
+        self.assertEqual((await c.get("/api/conversations")).status, 401)
 
     async def test_provisional_password_must_be_changed_first(self):
         self.dash.must_change = {1}
         c = await client_for(self, self.dash, 1)
-        self.assertEqual((await c.get("/api/sessions")).status, 401)
+        self.assertEqual((await c.get("/api/conversations")).status, 401)
         r = await c.get("/", allow_redirects=False)
         self.assertEqual(r.headers["Location"], "login?cambia=1")
         self.assertEqual((await c.post("/api/password", json={"vecchia": "x", "nuova": "corta"})).status, 400)

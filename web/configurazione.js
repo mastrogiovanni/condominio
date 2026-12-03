@@ -21,6 +21,9 @@
     email: 'M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5z',
     avanzate: 'M3 17v2h6v-2zM3 5v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z',
     riepilogo: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.4-1.4 3.6 3.6 7.6-7.6L19 8z',
+    conversazioni: 'M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM6 9h12v2H6zm8 5H6v-2h8zm4-6H6V6h12z',
+    documenti: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm2 16H8v-2h8zm0-4H8v-2h8zm-3-5V3.500L18.500 9z',
+    sessioni: 'M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z',
     canali: 'M21 6h-2v9H6v2a1 1 0 0 0 1 1h11l4 4V7a1 1 0 0 0-1-1zm-4 6V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v14l4-4h10a1 1 0 0 0 1-1z',
     connettori: 'M20.5 11H19V7a2 2 0 0 0-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4a2 2 0 0 0-2 2v3.8h1.5a2.7 2.7 0 0 1 0 5.4H2V20a2 2 0 0 0 2 2h3.8v-1.5a2.7 2.7 0 0 1 5.4 0V22H17a2 2 0 0 0 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z',
     menu: 'M3 18h18v-2H3zm0-5h18v-2H3zm0-7v2h18V6z',
@@ -50,7 +53,7 @@
   const S = {
     sections: [], fields: {}, sectionOf: {}, values: {}, secretsSet: new Set(), clear: new Set(),
     touched: new Set(), result: { errors: {}, warnings: {}, status: {} }, meta: {}, mode: 'user', vars: {}, pages: [],
-    current: 'benvenuto', dirty: false, showAll: false, done: false, tests: {},
+    current: 'benvenuto', sub: '', dirty: false, showAll: false, done: false, tests: {},
     openTrees: new Set(['canali', 'connettori']),
   };
   const $ = (id) => document.getElementById(id);
@@ -160,9 +163,10 @@
   async function request(method, url, body) {
     const res = await fetch(url, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (res.status === 401) { S.dirty = false; location.href = 'login'; }
+    const text = await res.text();
     let data = {};
-    try { data = await res.json(); } catch { /* risposta vuota */ }
-    if (!res.ok) throw new Error(data.error || `Errore ${res.status}`);
+    try { data = JSON.parse(text); } catch { data = { error: text }; }  // la dashboard risponde agli errori con testo
+    if (!res.ok) throw Object.assign(new Error(data.error || `Errore ${res.status}`), { status: res.status });
     return data;
   }
   let checkTimer, checkSeq = 0;
@@ -225,13 +229,20 @@
   // --- Navigazione -------------------------------------------------------------------------
   const groups = () => Object.entries(GROUP_PAGES).filter(([g]) => byGroup(g).length);
   const pageIds = () => [...groups().map(([, p]) => p.id), ...S.sections.map((s) => s.id), ...S.pages.map((p) => p.id)];
-  function go(id) {
-    if (!pageIds().includes(id)) id = 'benvenuto';
-    S.current = id;
-    if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
+  // #pagina oppure #pagina/percorso: il percorso (già codificato) lo interpreta la pagina aggiuntiva
+  let route = null;  // della pagina aggiuntiva aperta: riceve i cambi di percorso
+  function go(hash) {
+    let [, id, rest] = /^([^/]*)\/?(.*)$/.exec(hash);
+    if (!pageIds().includes(id)) { id = 'benvenuto'; rest = ''; }
+    if (!S.pages.some((p) => p.id === id)) rest = '';
+    const target = '#' + id + (rest && '/' + rest);
+    if (location.hash !== target) history.replaceState(null, '', target);
     document.body.classList.remove('nav-open');
     $('backdrop').hidden = true;
-    render();
+    const same = id === S.current && route;
+    S.current = id;
+    S.sub = rest;
+    if (same) { renderNav(); route(rest); } else render();
     window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', () => go(location.hash.slice(1)));
@@ -251,8 +262,12 @@
   }
   function renderNav() {
     const items = [navLink('benvenuto', 'Panoramica', 'dashboard')];
-    if (S.mode === 'user') items.unshift(el('a', { href: './' }, icon('back'), el('span', { class: 'label', text: 'Torna alla dashboard' })));
-    for (const p of S.pages) items.push(navLink(p.id, p.title, p.icon));
+    let header = null;
+    for (const p of S.pages) {
+      if (p.group && p.group !== header) items.push(el('div', { class: 'menu-header', text: p.group }));
+      header = p.group || header;
+      items.push(navLink(p.id, p.title, p.icon));
+    }
     items.push(el('div', { class: 'menu-header', text: 'Impostazioni' }));
     for (const s of byGroup('Di base')) items.push(navLink(s.id, s.title, s.id, badge(s, true)));
     if (groups().length) items.push(el('div', { class: 'menu-header', text: 'Integrazioni' }));
@@ -277,6 +292,14 @@
     }
     if (byGroup('Altro').length) items.push(el('div', { class: 'menu-header', text: 'Sistema' }));
     for (const s of byGroup('Altro')) items.push(navLink(s.id, s.title, s.id, badge(s, true)));
+    if (S.mode === 'user') {
+      items.push(el('div', { class: 'menu-header', text: 'Account' }), el('a', { href: 'login', onclick: async (e) => {
+        e.preventDefault();
+        if (S.dirty && !confirm('Ci sono modifiche non salvate: uscire lo stesso?')) return;
+        S.dirty = false;
+        try { await fetch('api/logout', { method: 'POST' }); } finally { location.href = 'login'; }
+      } }, icon('power'), el('span', { class: 'label', text: 'Esci' })));
+    }
     $nav.replaceChildren(...items);
 
     const all = config(), complete = all.filter((s) => ['ok', 'warn', 'off'].includes(S.result.status[s.id])).length;
@@ -284,7 +307,7 @@
       el('div', { class: 'bar' }, el('span', { style: { width: `${Math.round((100 * complete) / all.length)}%` } })));
   }
   function renderCrumbs(trail) {
-    const out = [el('a', { href: '#benvenuto', text: S.mode === 'user' ? 'Impostazioni' : 'Admin' })];
+    const out = [el('a', { href: '#benvenuto', text: S.mode === 'user' ? 'Dashboard' : 'Admin' })];
     trail.forEach((t, i) => {
       out.push(icon('chevron'));
       out.push(i === trail.length - 1 ? el('b', { text: t[1] }) : el('a', { href: '#' + t[0], text: t[1] }));
@@ -518,11 +541,15 @@
         + 'mostrati: lascia vuoto un campo segreto per conservarlo.',
       user: 'Le modifiche si applicano appena salvate. I segreti già salvati non vengono mostrati: lascia vuoto un campo segreto per conservarlo.',
     }[S.mode];
+    const status = S.mode === 'user' ? el('div', { class: 'card' }, el('div', { class: 'card-header' },
+      el('h2', { text: 'Canali adesso' })), el('div', { 'data-channels': '', class: 'card-body muted', text: 'Lettura…' })) : null;
     $page.replaceChildren(
       pageHead('Panoramica', s.subtitle, todo
         ? el('a', { class: 'btn btn-primary', href: '#' + todo.id }, icon('rocket'), 'Completa le impostazioni') : null),
       ...alerts([intro], 'info'),
       ...(S.meta.database_ok === false ? alerts(['Il database non risponde: controlla la sezione Database.'], 'danger') : []),
+      S.mode === 'user' ? el('div', { class: 'grid' }, S.pages.map((p) => el('a', { class: 'card shortcut', href: '#' + p.id },
+        avatar(p.icon, true), el('div', {}, el('b', { text: p.title }), el('p', { text: p.text }))))) : '',
       el('div', { class: 'stats' },
         stat('#benvenuto', '#3f51b5', `${ready}/${all.length}`, 'Sezioni pronte', 'riepilogo'),
         ...groups().map(([g, p]) => stat('#' + p.id, g === 'Canali' ? '#00897b' : '#5e35b1', `${count(g)}/${byGroup(g).length}`, p.title + ' attivi', p.icon)),
@@ -533,7 +560,26 @@
             el('p', { text: `${Math.round((100 * ready) / all.length)}% completato` }))),
           el('div', { style: { padding: '0 20px 14px' } }, el('div', { class: 'progress' },
             el('span', { style: { width: `${Math.round((100 * ready) / all.length)}%` } }))),
-          statusTable())));
+          statusTable()), status));
+    if (status) showChannels(status.lastChild);
+  }
+  const CHANNEL = { open: ['success', 'Collegato'], qr: ['warning', 'Da collegare'], connecting: ['warning', 'In connessione'],
+    error: ['danger', 'Errore'], disabled: ['secondary', 'Spento'] };
+  async function showChannels(box) {
+    const row = (name, state, info) => {
+      const [cls, text] = CHANNEL[state] || ['danger', state || 'Sconosciuto'];
+      return el('tr', {}, el('td', {}, name, info ? el('div', { class: 'muted', text: info }) : null),
+        el('td', { class: 'right' }, el('span', { class: 'badge ' + cls, text })));
+    };
+    try {
+      const s = await request('GET', 'api/status');
+      if (!box.isConnected) return;
+      box.className = '';
+      box.replaceChildren(el('table', { class: 'table channels' }, el('tbody', {}, row('Chat web', s.web && s.web.state),
+        row('WhatsApp', s.state, s.state === 'open' ? s.me : ''),
+        row('Telegram', s.telegram && s.telegram.state, s.telegram && s.telegram.username && '@' + s.telegram.username),
+        row('Database', s.database ? 'open' : 'error'))));
+    } catch { box.textContent = 'Stato non disponibile.'; }
   }
 
   function statusTable() {
@@ -552,15 +598,19 @@
 
   let visits = 0;  // una pagina lasciata non ridisegna quella nuova
   function renderPage() {
+    route = null;
+    document.body.classList.toggle('data-page', S.pages.some((p) => p.id === S.current));
     const page = Object.entries(GROUP_PAGES).find(([, p]) => p.id === S.current);
-    if (page) { document.title = `${page[1].title} · Configurazione`; renderGroup(page[1], page[0]); return; }
+    if (page) { visits++; document.title = `${page[1].title} · Configurazione`; renderGroup(page[1], page[0]); return; }
     const extra = S.pages.find((p) => p.id === S.current);
     if (extra) {
-      document.title = `${extra.title} · Admin`;
+      document.title = `${extra.title} · ${S.mode === 'admin' ? 'Admin' : 'Assistente del Condominio'}`;
       renderCrumbs([[extra.id, extra.title]]);
       $page.replaceChildren(el('p', { class: 'muted', text: 'Caricamento…' }));
       const visit = ++visits;
-      extra.render({ el, icon, toast, request, page: $page, head: pageHead }, () => S.current === extra.id && visit === visits);
+      const r = extra.render({ el, icon, toast, request, page: $page, head: pageHead },
+        () => S.current === extra.id && visit === visits, S.sub);
+      route = typeof r === 'function' ? r : null;  // le pagine senza percorsi si ridisegnano intere
       return;
     }
     visits++;

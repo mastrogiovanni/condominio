@@ -185,7 +185,7 @@ il server come sottoprocesso.
 > elenchi dei numeri e degli ID a cui rispondere.
 
 L'identità è salvata nel volume `pi-agent`. Per azzerarla (identità sbagliata o tentativi esauriti)
-c'è il pulsante **Cancella identità** nel dettaglio della sessione (<http://127.0.0.1:8088/sessioni>), oppure:
+c'è il pulsante **Cancella identità** in **Conversazioni** (<http://127.0.0.1:8088/#conversazioni>), oppure:
 
 ```bash
 docker compose exec core rm /data/pi-agent/users/<user_id>/sessions/chat-<id>/identita-portale.json
@@ -317,7 +317,8 @@ I documenti in `documenti/<nome utente>/` sono montati in sola lettura: le modif
 | `bot_web.py`, `webchat.py`, `webchat/` | Chat web per i condomini (PWA) |
 | `security.py` | Accessi, limiti, validazione, filtro dell'output |
 | `store.py` | Archivio dei messaggi su PostgreSQL |
-| `dashboard.py`, `web/` | Dashboard degli amministratori (nel core) |
+| `dashboard.py`, `web/gestione.js` | Dashboard degli amministratori (nel core): conversazioni, documenti, impostazioni in un solo pannello |
+| `trascrizioni.py`, `web/sessioni.js` | Lettura delle sessioni Pi; "Dettaglio sessioni" (strumenti, token, costi), solo nell'interfaccia dell'admin |
 | `config.py`, `web/configurazione.*` | Lettura e scrittura di `.env`; pagina delle impostazioni |
 | `start.sh`, `stop.sh`, `restart.sh`, `scripts/lib.sh` | Avvio e arresto del sistema |
 | `harness/` | Prompt, skill, guardia di Pi, collegamento al portale (`cedhouse.ts`) e alle segnalazioni guasti (`gestendo.ts`) |

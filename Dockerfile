@@ -49,7 +49,7 @@ FROM mcp AS core
 # Stessa versione di Pi con cui l'harness è stato provato
 ARG PI_VERSION=1.8.0
 RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
-COPY core.py pi_harness.py documenti_redis.py store.py dashboard.py draft_email.py ./
+COPY core.py pi_harness.py trascrizioni.py documenti_redis.py store.py dashboard.py draft_email.py ./
 COPY web web
 COPY harness harness
 # Punti di montaggio: i volumi nominati ereditano il proprietario da qui
@@ -102,10 +102,13 @@ CMD ["/app/.venv/bin/python", "bot_email.py"]
 # --- Admin ---------------------------------------------------------------------
 # Interfaccia dell'admin (8086): impostazioni generali, amministratori, numeri, collegamento al database
 FROM base AS admin
-COPY admin.py ./
+COPY admin.py trascrizioni.py ./
 COPY web/amministrazione.html web/amministrazione.js web/configurazione.css web/configurazione.js \
-     web/admin_login.html web/login.js web/admin.css web/
-ENV ADMIN_PORT=8086 \
+     web/admin_login.html web/login.js web/accesso.css web/comune.js web/pagine.css web/sessioni.js web/
+# Punto di montaggio delle sessioni Pi (volume del core, in sola lettura)
+RUN mkdir -p /data/pi-agent && chown node:node /data/pi-agent
+ENV PI_CODING_AGENT_DIR=/data/pi-agent \
+    ADMIN_PORT=8086 \
     ADMIN_BIND=0.0.0.0
 USER node
 EXPOSE 8086

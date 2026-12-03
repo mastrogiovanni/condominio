@@ -167,7 +167,7 @@ SISTEMA_SECTIONS = [
 
 UTENTE_SECTIONS = [
     {"id": "benvenuto", "group": "", "title": "Panoramica", "kind": "intro",
-     "subtitle": "Le tue impostazioni: canali, contatti e collegamenti ai tuoi programmi."},
+     "subtitle": "Conversazioni, documenti e impostazioni del tuo assistente."},
     {"id": "contatti", "group": "Di base", "title": "Contatti",
      "subtitle": "I recapiti che l'assistente comunica ai tuoi condomini.",
      "fields": [

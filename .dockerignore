@@ -12,6 +12,7 @@
 !channel.py
 !core.py
 !pi_harness.py
+!trascrizioni.py
 !bot_telegram.py
 !bot_whatsapp.py
 !bot_web.py

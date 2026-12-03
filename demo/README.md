@@ -10,7 +10,7 @@ docker compose -f compose.demo.yaml up -d --build
 ```
 
 - Chat: <http://127.0.0.1:8090/>, accesso libero (nessun codice)
-- Amministrazione (conversazioni, strumenti usati, costi): <http://127.0.0.1:8098/>
+- Amministrazione (conversazioni, documenti, impostazioni): <http://127.0.0.1:8098/>
 - Ripartire da zero (cancella le conversazioni): `docker compose -f compose.demo.yaml down -v`
 
 ## Pubblicarla su internet (tunnel ngrok)

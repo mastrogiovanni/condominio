@@ -44,6 +44,9 @@ spec:
           volumeMounts:
             - name: sistema
               mountPath: /data/sistema
+            - name: pi-agent
+              mountPath: /data/pi-agent
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -52,4 +55,8 @@ spec:
         - name: sistema
           hostPath:
             path: /data-plane/condominio/sistema
+            type: DirectoryOrCreate
+        - name: pi-agent
+          hostPath:
+            path: /data-plane/condominio/pi-agent
             type: DirectoryOrCreate

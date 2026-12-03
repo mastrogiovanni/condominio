@@ -134,6 +134,7 @@ services:
       - "127.0.0.1:${ADMIN_PORT:-8086}:8086"
     volumes:
       - sistema:/data/sistema
+      - pi-agent:/data/pi-agent:ro # sessioni Pi: "Dettaglio sessioni" (strumenti, token, costi)
       # La cartella del progetto: vi scrive solo .env e .env.bak. Serve la cartella, non il solo file, perché
       # .env si sostituisce intero (così anche le modifiche a mano si vedono subito)
       - ./:/config

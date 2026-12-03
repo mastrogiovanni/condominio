@@ -16,6 +16,7 @@ import dashboard
 import documenti_redis
 import pi_harness
 import tenants
+import trascrizioni
 from impostazioni import SISTEMA, UTENTE
 from store import Store
 
@@ -290,6 +291,31 @@ class AdminTest(DbCase):
         await self.call("POST", "/api/login", {"password": "password-admin"})
         self.assertNotIn("password-admin", open(config.ENV_FILE).read())
 
+    async def test_session_details(self):
+        """Costi e passaggi interni: solo dell'amministratore indicato, solo dopo l'accesso, solo lettura."""
+        a, b = await self.user("rossi"), await self.user("bianchi")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(trascrizioni, "PI_AGENT_DIR", tmp):
+            chat = os.path.join(trascrizioni.sessions_dir(a), "chat-1")
+            os.makedirs(chat)
+            with open(os.path.join(chat, "s.jsonl"), "w") as f:
+                f.write(json.dumps({"type": "message", "timestamp": "2026-12-01T10:00:00Z", "message": {
+                    "role": "assistant", "model": "m1", "content": [], "usage": {"cost": {"total": 0.5}}}}) + "\n")
+            with open(os.path.join(chat, "identita-portale.json"), "w") as f:
+                f.write("{}")
+            base = f"/api/amministratori/{a}/sessioni"
+            await self.call("GET", base, status=401)
+            await self.call("GET", base + "/chat-1/s.jsonl", status=401)
+            await self.enter()
+            [s] = await self.call("GET", base)
+            self.assertEqual((s["chat"], s["cost"], s["models"]), ("chat-1", 0.5, ["m1"]))
+            detail = await self.call("GET", base + "/chat-1/s.jsonl")
+            self.assertEqual(detail["summary"]["cost"], 0.5)
+            self.assertEqual(len(detail["entries"]), 1)
+            self.assertEqual(await self.call("GET", f"/api/amministratori/{b}/sessioni"), [])
+            for path in (f"/api/amministratori/{b}/sessioni/chat-1/s.jsonl", "/api/amministratori/999999/sessioni",
+                         base + "/chat-1/identita-portale.json", f"{base}/..%2f..%2f{a}%2fsessions%2fchat-1/s.jsonl"):
+                await self.call("GET", path, status=404)
+
     async def test_only_from_this_computer(self):
         await self.enter()
         r = await self.client.get("/api/config", headers={"Host": "admin.evil.example"})
@@ -461,7 +487,8 @@ class AdminTest(DbCase):
 
 class LegacyFilesTest(unittest.IsolatedAsyncioTestCase):
     def test_sessions(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pi_harness, "PI_AGENT_DIR", tmp):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pi_harness, "PI_AGENT_DIR", tmp), \
+                mock.patch.object(trascrizioni, "PI_AGENT_DIR", tmp):
             for name in ("chat-1", "chat-2"):
                 os.makedirs(os.path.join(tmp, "sessions", name))
             os.makedirs(os.path.join(pi_harness.sessions_dir(5), "chat-2"))  # già ripartita: non si sovrascrive

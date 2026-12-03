@@ -1,125 +1,64 @@
-// Menu a sinistra comune a tutte le pagine, con lo stato dei canali in fondo.
-// La pagina corrente è <body data-page="...">; mai innerHTML con dati del server.
-(function () {
-  const PAGES = [
-    { id: 'home', href: './', label: 'Home',
-      icon: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z' },
-    { id: 'conversazioni', href: 'conversazioni', label: 'Conversazioni',
-      icon: 'M4 5h16v11H8l-4 4zM8 9h8M8 12h5' },
-    { id: 'condomini', href: 'condomini', label: 'Per condomino',
-      icon: 'M4 21V6l8-3 8 3v15M2 21h20M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4' },
-    { id: 'sessioni', href: 'sessioni', label: 'Dettaglio sessioni',
-      icon: 'M4 6h16M4 12h16M4 18h10M18 16l2 2-2 2' },
-    { id: 'documenti', href: 'documenti', label: 'Documenti',
-      icon: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
-    { id: 'configurazione', href: 'configurazione', label: 'Impostazioni',
-      icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6' },
-  ];
-  const current = document.body.dataset.page;
-  const side = document.getElementById('side');
-  if (!side) return;
-  const svgNs = 'http://www.w3.org/2000/svg';
-
-  function icon(d) {
-    const svg = document.createElementNS(svgNs, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.8');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS(svgNs, 'path');
-    path.setAttribute('d', d);
-    svg.append(path);
-    return svg;
+// Comune alle pagine delle conversazioni (gestione.js) e delle sessioni (sessioni.js): nodi, date, nomi
+// delle chat e Markdown. Mai innerHTML: il testo arriva dai condomini, dal portale e dal modello.
+window.COMUNE = (function () {
+  'use strict';
+  function h(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
   }
-
-  const brand = document.createElement('a');
-  brand.className = 'brand';
-  brand.href = './';
-  const logo = document.createElement('span');
-  logo.className = 'logo';
-  logo.textContent = 'C';
-  const name = document.createElement('b');
-  name.textContent = 'Assistente del Condominio';
-  brand.append(logo, name);
-
-  const nav = document.createElement('nav');
-  nav.setAttribute('aria-label', 'Sezioni');
-  for (const p of PAGES) {
-    const a = document.createElement('a');
-    a.href = p.href;
-    if (p.id === current) a.setAttribute('aria-current', 'page');
-    const label = document.createElement('span');
-    label.textContent = p.label;
-    a.append(icon(p.icon), label);
-    nav.append(a);
+  const add = (parent, ...children) => { parent.append(...children.filter(Boolean)); return parent; };
+  function md(tag, className, text) {
+    const node = h(tag, className + ' md');
+    node.append(window.renderMarkdown(text));
+    return node;
   }
-
-  const status = document.createElement('div');
-  status.className = 'status';
-  status.setAttribute('aria-live', 'polite');
-  const exit = document.createElement('a');
-  exit.href = 'login';
-  const exitLabel = document.createElement('span');
-  exitLabel.textContent = 'Esci';
-  exit.append(icon('M15 4h4v16h-4M10 8l-4 4 4 4M6 12h9'), exitLabel);
-  exit.addEventListener('click', async (e) => {
-    e.preventDefault();
-    try { await fetch('api/logout', { method: 'POST' }); } finally { location.href = 'login'; }
-  });
-  nav.append(exit);
-  side.replaceChildren(brand, nav, status);
-
-  // Sessione scaduta: qualunque pagina torna all'accesso
-  const plainFetch = window.fetch;
-  window.fetch = async (...args) => {
-    const res = await plainFetch(...args);
-    if (res.status === 401) location.href = 'login';
-    return res;
+  function search(placeholder, oninput) {
+    const input = h('input', 'pg-search');
+    Object.assign(input, { type: 'search', placeholder, autocomplete: 'off' });
+    input.setAttribute('aria-label', placeholder);
+    input.addEventListener('input', oninput);
+    return input;
+  }
+  // Elenco a sinistra e dettaglio a destra; sul telefono uno alla volta
+  function split(title, subtitle, api, back, ...tools) {
+    const tot = h('div', 'tot'), list = h('div', 'pg-list'), detail = h('div', 'pg-detail');
+    const root = h('div', 'pg pg-split');
+    const link = h('a', 'pg-back', '← Torna all\'elenco');
+    link.href = back;
+    root.append(add(h('div', 'card pg-side'), add(h('div', 'pg-tools'), ...tools, tot), list),
+      add(h('div', 'card pg-main'), link, detail));
+    api.page.replaceChildren(api.head(title, subtitle), root);
+    return { root, tot, list, detail, link, select: (on) => root.classList.toggle('has-detail', on) };
+  }
+  // Ripete fn finché la pagina è aperta; un errore non ferma il giro
+  async function poll(alive, ms, fn) {
+    while (alive()) {
+      await new Promise((r) => setTimeout(r, ms));
+      if (!alive()) return;
+      try { await fn(); } catch { /* server non raggiungibile: si riprova */ }
+    }
+  }
+  function chatLabel(chat) {
+    if (chat.startsWith('chat-')) return chat.slice(5);
+    return chat.replace(/^-+|-+$/g, '').split('-').filter(Boolean).pop() || chat; // lanciate a mano: nome cartella
+  }
+  function channelOf(chat) {
+    const id = chatLabel(chat);
+    if (id.startsWith('wa-')) return 'WhatsApp';
+    if (id.startsWith('web-')) return 'Chat web';
+    return /^-?\d+$/.test(id) ? 'Telegram' : '';
+  }
+  const path = (...parts) => parts.map(encodeURIComponent).join('/');
+  function parts(sub) {
+    try { return sub ? sub.split('/').map(decodeURIComponent) : []; } catch { return []; }
+  }
+  const fmt = (opts) => {
+    const f = new Intl.DateTimeFormat('it-IT', opts);
+    return (v) => { if (v == null || v === '') return ''; const d = new Date(v); return isNaN(d) ? String(v) : f.format(d); };
   };
-
-  const STATE = {
-    open: ['on', 'collegato'], qr: ['warn', 'da collegare'], connecting: ['warn', 'in connessione'],
-    error: ['err', 'errore'], disabled: ['', 'spento'],
-  };
-  function row(label, state) {
-    const [cls, text] = STATE[state] || ['err', state || 'sconosciuto'];
-    const r = document.createElement('div');
-    r.className = 'row';
-    const dot = document.createElement('span');
-    dot.className = 'dot ' + cls;
-    const l = document.createElement('span');
-    l.textContent = label;
-    const v = document.createElement('span');
-    v.textContent = text;
-    r.append(dot, l, v);
-    return r;
-  }
-
-  // Le pagine che leggono già lo stato possono passarlo qui ed evitare una seconda richiesta
-  window.adminStatus = function (s) {
-    if (s.nome) name.textContent = s.nome;
-    status.replaceChildren(
-      row('Telegram', s.telegram && s.telegram.state),
-      row('WhatsApp', s.state),
-      row('Chat web', s.web && s.web.state),
-      row('Database', s.database ? 'open' : 'error'),
-    );
-  };
-  if (document.body.dataset.ownStatus === undefined) {
-    const poll = async () => {
-      try {
-        const res = await fetch('api/status');
-        if (res.ok) window.adminStatus(await res.json());
-      } catch {
-        status.replaceChildren(row('Interfaccia', 'error'));
-      }
-      setTimeout(poll, 5000);
-    };
-    poll();
-  }
+  return { h, add, md, search, split, poll, chatLabel, channelOf, path, parts, fmt };
 })();
 
 // Markdown essenziale (come lo scrive il modello) reso con nodi DOM, mai con innerHTML: il testo

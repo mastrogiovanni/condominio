@@ -79,7 +79,7 @@ flowchart TB
     EXTN["Pi extensions harness/<br/>guard.ts - cedhouse.ts - gestendo.ts<br/>skills/ - system.md"]:::module
     CEDMCP["cedhouse-mcp<br/>MCP over stdio + documents.py"]:::mcp
     GESMCP["gestendo-mcp<br/>MCP over stdio"]:::mcp
-    ADMIN["Admin dashboard<br/>dashboard.py + web/ :8080<br/>only 127.0.0.1:8088<br/>Home - WhatsApp QR - Conversazioni<br/>Sessioni - Condomini - Documenti"]:::dashboard
+    ADMIN["Amministratore dashboard<br/>dashboard.py + web/ :8080<br/>127.0.0.1:8088<br/>Conversazioni - Per condominio<br/>Documenti - Impostazioni"]:::dashboard
   end
 
   %% ---------------- Interventi ----------------
@@ -425,27 +425,22 @@ All `/api/*` calls except `/api/session` and `/api/login` need a valid cookie (o
 SSE events: `event: message` (data = `Message`, `id:` = message id) and `event: typing` (`{"typing": bool}`).
 All responses carry a strict CSP, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
-### Admin dashboard (`core`, port 8080; only `http://127.0.0.1:8088/`, not exposed on the internet)
+### Amministratore dashboard (`core`, port 8080; `http://127.0.0.1:8088/`, login required)
 
-Pages share `web/admin.css` and `web/admin.js` (left menu: Home, WhatsApp, Conversazioni, Dettaglio
-sessioni, Documenti; channel status at the bottom). Read-only except the two `DELETE` calls below; every JSON
-response has `Cache-Control: no-store`.
+One panel, `web/configurazione.html`: sections Conversazioni, Per condominio and Documenti (`web/gestione.js`)
+next to the settings (`web/configurazione.js`). Every request is for the logged-in amministratore. Tokens, costs,
+models and tool calls are not served here: see the admin endpoints below. Every JSON response has
+`Cache-Control: no-store`.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/` | `web/home.html`: explanations, channel status |
-| GET | `/whatsapp` | `web/whatsapp.html`: WhatsApp QR panel or linked state, nothing else |
-| GET | `/admin.css`, `/admin.js` | Shared style and menu (only these two names) |
+| GET | `/` | `web/configurazione.html`: the whole panel. `/configurazione`, `/conversazioni`, `/condomini`, `/documenti` redirect to it |
+| GET | `/*.css`, `/*.js` | Only the names in `dashboard.ASSETS` |
 | GET | `/api/status` | `{"state", "qr", "me", "allowlist_configured"` (WhatsApp)`, "telegram": {"state","username"}, "web": {"state"}, "database": bool}`; a channel whose KV entry has expired reports `"disabled"` |
-| GET | `/sessioni` | `web/sessions.html`: Dettaglio sessioni, Pi session inspector |
-| GET | `/api/sessions` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost","chiusura"}]`, newest first; `chiusura` = `{"data","motivo"}` for a closed conversation, `null` for the current one |
-| GET | `/api/sessions/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries], "identity": {"soggetto","condominio","tentativi","data"} \| null, "can_clear": bool}`; only `*.jsonl` names inside the sessions directory, otherwise `404` |
-| GET | `/conversazioni` | `web/conversations.html`: the same sessions as plain text, resident ↔ bot |
-| GET | `/api/conversations/{chat}/{file}` | `{"messages": [{"role": "user"\|"bot", "text", "timestamp", "error"?}]}`: each request and the final reply only (no tools, reasoning or intermediate text) |
-| GET | `/condomini` | `web/condomini.html`: mobile-first view of the conversations by building and by resident, chat-web style |
+| GET | `/api/conversations` | `[{"chat","file","updated","user_messages","first_request","chiusura"}]`, newest first; `chiusura` = `{"data","motivo"}` for a closed conversation, `null` for the current one |
+| GET | `/api/conversations/{chat}/{file}` | `{"messages": [{"role": "user"\|"bot", "text", "timestamp", "error"?}], "identity": {"soggetto","condominio","tentativi","data"} \| null, "can_clear": bool}`: each request and the final reply only (no tools, reasoning or intermediate text) |
 | GET | `/api/people` | `[{"key","soggetto","condominio","identificato","chats": [{"chat","canale","updated"}],"conversazioni","messaggi","updated","ultimo": {"role","text","timestamp","error"?} \| null}]`, newest first. Chats are grouped by the CedHouse identity (`identita-portale.json`, same building + name = one person, even across channels); a chat without identity is its own entry with `soggetto`/`condominio` `null` |
 | GET | `/api/chats/{chat}/conversation` | `{"conversazioni": [{"file","chat","canale","started","chiusura","messages": [as /api/conversations]}]}`, oldest first; `404` for an unknown chat |
-| GET | `/documenti` | `web/documents.html`: downloaded documents archive, original and Markdown side by side |
 | GET | `/api/documents` | `{"configurato": bool, "documenti": [{"uuid","nome","mime","richiedente","chat_id","sorgente","file_originale","file_markdown","conversione","modello","errore_conversione","pagine","dimensione_byte","creato","recuperi_archivio","ultimo_recupero","accessi"}]}`, newest first; `503` if Redis is down |
 | GET | `/api/documents/{uuid}` | The same fields plus `"markdown"` (text from Redis, else from `<uuid>.md`, or `null`), `"originale_disponibile"` and `"accessi"` (last 200 requests, newest first) |
 | GET | `/api/documents/{uuid}/originale` | The original file. PDF, images and plain text inline (images and text with a sandboxing CSP); anything else, or `?scarica=1`, as an attachment. Always `nosniff` |
@@ -459,6 +454,16 @@ The document endpoints accept only lowercase UUIDs and read only `<uuid>.<ext>` 
 Both `DELETE`s accept only `chat-<id>` folders, refuse other origins (`Origin` / `Sec-Fetch-Site`, `403`) and run
 inside `SessionPool.exclusive()`: the chat's Pi process is stopped and kept stopped while the files go,
 otherwise it would rewrite the identity and the context it holds in memory (`409` if a reply takes over 30 s).
+
+### Session details (`admin`, port 8086; only `http://127.0.0.1:8086/`, admin login)
+
+Page **Dettaglio sessioni** (`web/sessioni.js`): choose the amministratore, then a session. Read-only: the
+`admin` container mounts the `pi-agent` volume `:ro`. `404` for an unknown amministratore or file.
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/api/amministratori/{id}/sessioni` | `[{"chat","file","size","started","updated","cwd","models","user_messages","assistant_messages","tool_calls","tool_errors","errors","first_request","tokens","cost","chiusura"}]`, newest first |
+| GET | `/api/amministratori/{id}/sessioni/{chat}/{file}` | `{"summary": {…}, "entries": [Pi JSONL entries], "identity": {…} \| null}`; only `*.jsonl` names inside that amministratore's sessions |
 
 ## Persistent state
 

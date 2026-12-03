@@ -3,7 +3,8 @@
 Porta a sé (ADMIN_PORT, 8086), pubblicata solo su 127.0.0.1. Contiene:
   - collegamento al database, modello AI e chiavi, WhatsApp, bot Telegram comune, limiti, log;
   - gli amministratori: nome utente, password, numero WhatsApp riservato;
-  - a quale amministratore appartiene ogni numero (o ID Telegram) che scrive sulle linee comuni.
+  - a quale amministratore appartiene ogni numero (o ID Telegram) che scrive sulle linee comuni;
+  - il dettaglio delle sessioni Pi di un amministratore: strumenti, errori, token e costi (solo lettura).
 
 Tutto questo sta in .env, che questa interfaccia legge e riscrive (config.write_env): si entra e si salva anche
 quando il database non risponde. Anche le modifiche fatte a mano a .env vengono applicate da sole. Alla prima apertura la pagina
@@ -33,6 +34,7 @@ from dotenv import dotenv_values
 import config
 import impostazioni
 import tenants
+import trascrizioni
 from config import setup_logging
 
 setup_logging()
@@ -48,8 +50,9 @@ PORT = int(os.getenv("ADMIN_PORT", "8086"))
 COOKIE = "condominio_admin"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 ASSETS = {"configurazione.css": "text/css", "configurazione.js": "text/javascript", "amministrazione.js": "text/javascript",
-          "login.js": "text/javascript", "admin.css": "text/css"}
-PUBLIC = {"/login", "/login.js", "/admin.css", "/api/accesso", "/api/login", "/api/prima-password"}
+          "login.js": "text/javascript", "accesso.css": "text/css", "pagine.css": "text/css", "comune.js": "text/javascript",
+          "sessioni.js": "text/javascript"}
+PUBLIC = {"/login", "/login.js", "/accesso.css", "/api/accesso", "/api/login", "/api/prima-password"}
 
 INDIRIZZO_SECTION = {
     "id": "generale", "group": "Di base", "title": "Indirizzo e porte",
@@ -572,6 +575,24 @@ def build_app(admin: Admin) -> web.Application:
         log.info("Configurazione precedente importata per l'amministratore %s", uid(request))
         return ok({"ok": True, "avvisi": notes})
 
+    # --- Dettaglio sessioni -----------------------------------------------------------------
+
+    async def sessions_of(request) -> str:
+        if not await admin.db.fetchval("SELECT 1 FROM interventi.amministratori WHERE id = $1", uid(request)):
+            raise Errore("Amministratore inesistente", 404)
+        return trascrizioni.sessions_dir(uid(request))
+
+    async def sessions(request):
+        return ok(await asyncio.to_thread(trascrizioni.list_sessions, await sessions_of(request)))
+
+    async def session(request):
+        folder, chat = await sessions_of(request), request.match_info["chat"]
+        entries = await asyncio.to_thread(trascrizioni.read_session, folder, chat, request.match_info["file"])
+        if entries is None:
+            raise Errore("Sessione non trovata", 404)
+        return ok({"summary": trascrizioni.summarize_session(entries), "entries": entries,
+                   "identity": await asyncio.to_thread(trascrizioni.read_identity, folder, chat)})
+
     # --- Numeri -----------------------------------------------------------------------------
 
     KEY_OF = {"whatsapp": ("WHATSAPP_ALLOWED_SENDERS",), "telegram": ("ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS")}
@@ -645,6 +666,8 @@ def build_app(admin: Admin) -> web.Application:
     r.add_post("/api/amministratori/{id:\\d{1,18}}/password", user_password)
     r.add_post("/api/amministratori/{id:\\d{1,18}}/importa", user_import)
     r.add_delete("/api/amministratori/{id:\\d{1,18}}", user_delete)
+    r.add_get("/api/amministratori/{id:\\d{1,18}}/sessioni", sessions)
+    r.add_get("/api/amministratori/{id:\\d{1,18}}/sessioni/{chat}/{file}", session)
     r.add_get("/api/numeri", numbers)
     r.add_post("/api/numeri", lambda req: edit_number(req, True))
     r.add_post("/api/numeri/togli", lambda req: edit_number(req, False))

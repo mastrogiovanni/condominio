@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 from impostazioni import PROVIDER_KEYS, SISTEMA
 from tenants import Registry, Tenant
+from trascrizioni import PI_AGENT_DIR, sessions_dir, user_dir
 
 log = logging.getLogger("condominio.pi")
 
@@ -42,7 +43,7 @@ NO_CONTACTS = "(Nessun recapito disponibile: se serve contattare l'amministrazio
 
 # --- Configurazione di Pi ----------------------------------------------------
 # Directory di configurazione/sessioni di Pi locale al progetto, per non usare ~/.pi/agent
-PI_AGENT_DIR = os.path.abspath(os.getenv("PI_CODING_AGENT_DIR", os.path.join(PROJECT_DIR, ".pi-agent")))
+# (PI_CODING_AGENT_DIR, in trascrizioni.py)
 os.makedirs(PI_AGENT_DIR, exist_ok=True)
 # Variabili d'ambiente in più da passare a Pi (la chiave del modello scelto dall'admin c'è sempre)
 PI_ENV_PASSTHROUGH = [v for v in os.getenv("PI_ENV_PASSTHROUGH", "").split(",") if v]
@@ -156,15 +157,6 @@ GESTENDO_KEYS = ("GESTENDO_USERNAME", "GESTENDO_PASSWORD", "GESTENDO_BASE_URL", 
                  "GESTENDO_MAX_SEGNALAZIONI_GIORNO")
 # Strumenti registrati da harness/gestendo.ts (stessi nomi di GESTENDO_TOOLS)
 GESTENDO_TOOLS = ["segnala_guasto", "stato_segnalazioni"]
-
-
-def user_dir(user_id: int) -> str:
-    """Cartella dei dati di un amministratore (sessioni Pi, prompt)."""
-    return os.path.join(PI_AGENT_DIR, "users", str(int(user_id)))
-
-
-def sessions_dir(user_id: int) -> str:
-    return os.path.join(user_dir(user_id), "sessions")
 
 
 def downloads_dir(user_id: int) -> str:
