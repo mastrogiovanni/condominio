@@ -12,8 +12,6 @@ openbao/init/
 openbao/approle/
 *.pre-openbao
 
-# Generato da config.toml (scripts/kind_config.py)
-.config.mk
 .env.bak
 .env.backup
 .sistema/

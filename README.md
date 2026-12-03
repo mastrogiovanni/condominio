@@ -57,10 +57,9 @@ Per pubblicare la chat su internet imposta anche dominio ed e-mail, poi `./condo
 | `whatsapp-bridge/` | Ponte WhatsApp (Node) |
 | `demo/` | Documenti e guide della demo |
 | `documenti/` | Documenti degli amministratori, in `documenti/<nome utente>/` |
-| `manifests/`, `Makefile`, `config.toml` | Kubernetes |
 
 ## Documentazione
 
 [Guida completa](docs/GUIDA.md) · [Architettura](docs/ARCHITECTURE.md) · [Sicurezza](docs/SICUREZZA.md) ·
-[WhatsApp](docs/WHATSAPP.md) · [Coda NATS](docs/NATS.md) · [Kubernetes](docs/KUBERNETES.md) · [Demo](docs/DEMO.md) ·
+[WhatsApp](docs/WHATSAPP.md) · [Coda NATS](docs/NATS.md) · [Demo](docs/DEMO.md) ·
 [Server MCP](docs/mcp/README.md)

@@ -214,7 +214,7 @@ class EmailDraft:
 # ---------------------------------------------------------------------------
 
 def redact_url(url: str) -> str:
-    """URL senza credenziali, per i log: quello del NATS condiviso del cluster contiene il token."""
+    """URL senza credenziali, per i log: può contenere un token."""
     return re.sub(r"//[^@/]*@", "//***@", url)
 
 
