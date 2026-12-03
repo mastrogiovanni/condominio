@@ -1,9 +1,4 @@
-# Funzioni comuni a start.sh, stop.sh, restart.sh e reconfigure.sh (da includere con "source").
-#
-# Due progetti docker compose che usano la stessa porta locale (DASHBOARD_PORT, default 8088):
-#   compose.yaml        il sistema (core, bot, database, Traefik...)
-#   compose.setup.yaml  la configurazione guidata, che scrive .env
-# Si avvia il sistema solo se .env contiene SETUP_COMPLETED=true; altrimenti la configurazione.
+# Funzioni comuni a start.sh, stop.sh e restart.sh (da includere con "source").
 
 set -euo pipefail
 
@@ -33,13 +28,6 @@ env_value() {
   sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1 | sed -E "s/^['\"]//; s/['\"][[:space:]]*$//"
 }
 
-setup_completed() {
-  case "$(env_value SETUP_COMPLETED | tr '[:upper:]' '[:lower:]')" in
-    true|1|yes|on) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 dashboard_port() {
   local p
   p="$(env_value DASHBOARD_PORT)"
@@ -54,13 +42,8 @@ main_project() {
   printf '%s' "$p" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g'
 }
 
-running() { [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$1")" ]; }
-main_running() { running "$(main_project)"; }
-setup_running() { running condominio-setup; }
-
-setup_compose() { docker compose -f "$ROOT/compose.setup.yaml" "$@"; }
-# Tutti i profili (anche "email"), così si fermano anche i servizi facoltativi
-main_compose() { docker compose -f "$ROOT/compose.yaml" "$@"; }
+# Con COMPOSE_FILE in .env (es. compose.dashboard-pubblica.yaml) si usano i file indicati lì
+main_compose() { docker compose --project-directory "$ROOT" "$@"; }
 
 wait_http() {
   command -v curl >/dev/null 2>&1 || return 0
@@ -72,73 +55,59 @@ wait_http() {
   return 1
 }
 
-start_setup() {
-  local port url
-  port="$(dashboard_port)"
-  url="http://127.0.0.1:$port/"
-  SETUP_UID="$(id -u)" SETUP_GID="$(id -g)" \
-  CONDOMINIO_DB_EXISTS="$(docker volume inspect "$(main_project)_db-data" >/dev/null 2>&1 && echo 1 || echo 0)" \
-    setup_compose up -d --build --remove-orphans
-  if wait_http "$url"; then
-    ok "Configurazione guidata pronta"
-  else
-    warn "La configurazione non risponde ancora: log con  docker compose -f compose.setup.yaml logs"
+# Primo avvio: .env con una password del database casuale. Il resto si imposta nell'interfaccia dell'admin.
+ensure_env() {
+  [ -f "$ENV_FILE" ] && return 0
+  if docker volume inspect "$(main_project)_db-data" >/dev/null 2>&1; then
+    die "Manca .env ma il database esiste già: rimetti .env (o .env.bak), che contiene la sua password"
   fi
-  info ""
-  info "  Apri nel browser di questo computer:  ${B}$url${N}"
-  info "  (da un altro computer: ssh -L $port:127.0.0.1:$port utente@server, poi lo stesso indirizzo)"
-  info ""
-  info "  Alla fine premi ${B}Termina configurazione${N}, poi esegui ${B}./restart.sh${N} per avviare il sistema."
+  (umask 077
+   printf '# Impostazioni dell'"'"'admin: si cambiano da http://127.0.0.1:8086/ oppure a mano\nPOSTGRES_PASSWORD=%s\n' \
+     "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" >"$ENV_FILE")
+  ok "Creato .env"
 }
 
-stop_setup() {
-  if setup_running || [ -n "$(docker ps -aq --filter label=com.docker.compose.project=condominio-setup)" ]; then
-    info "Chiusura della configurazione guidata…"
-    setup_compose down --remove-orphans >/dev/null 2>&1 || setup_compose down
-  fi
+# La prima configurazione delle versioni precedenti usava la porta della dashboard
+remove_old_setup() {
+  local ids
+  ids="$(docker ps -aq --filter label=com.docker.compose.project=condominio-setup)"
+  [ -z "$ids" ] || docker rm -f $ids >/dev/null
 }
+
+public_ready() { [ -n "$(env_value PUBLIC_HOST)" ] && [ -n "$(env_value ACME_EMAIL)" ]; }
 
 stop_main() {
   [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$(main_project)")" ] || return 0
   info "Arresto del sistema (i dati restano nei volumi)…"
-  # Per fermare bastano i nomi dei servizi: valori segnaposto se .env è ancora incompleto
-  local host acme
-  host="$(env_value PUBLIC_HOST)"; acme="$(env_value ACME_EMAIL)"
-  PUBLIC_HOST="${host:-arresto.invalid}" ACME_EMAIL="${acme:-arresto@invalid}" \
-    main_compose --profile '*' down --remove-orphans
+  main_compose --profile '*' down --remove-orphans
 }
 
 start_main() {
   [ -f "$ROOT/documenti/README.md" ] || mkdir -p "$ROOT/documenti"
-  if [ -n "$(env_value COMPOSE_PROFILES | grep -w email || true)" ] && [ ! -f "$ROOT/email.toml" ]; then
-    die "Il servizio e-mail è attivo ma manca email.toml: ./reconfigure.sh per completarlo"
-  fi
   info "Avvio del sistema (la prima volta la costruzione delle immagini richiede qualche minuto)…"
-  main_compose up -d --build --remove-orphans
+  CONDOMINIO_UID="$(stat -c %u "$ENV_FILE" 2>/dev/null || stat -f %u "$ENV_FILE")"
+  export CONDOMINIO_UID
+  if public_ready; then
+    main_compose up -d --build --remove-orphans
+  else
+    # Senza dominio niente Traefik (porte 80 e 443): il sistema funziona solo su questo computer
+    main_compose up -d --build --remove-orphans $(main_compose config --services | grep -vx traefik)
+  fi
   local port host
   port="$(dashboard_port)"; host="$(env_value PUBLIC_HOST)"
-  wait_http "http://127.0.0.1:$port/" || warn "L'amministrazione non risponde ancora: log con  docker compose logs -f core"
+  local admin_port
+  admin_port="$(env_value ADMIN_PORT)"; admin_port="${admin_port:-8086}"
+  wait_http "http://127.0.0.1:$admin_port/login" || warn "L'interfaccia dell'admin non risponde ancora: log con  docker compose logs -f admin"
+  wait_http "http://127.0.0.1:$port/login" || warn "La dashboard non risponde ancora: log con  docker compose logs -f core"
   ok "Sistema avviato"
   info ""
-  info "  Amministrazione (solo da questo computer):  ${B}http://127.0.0.1:$port/${N}"
-  case "$(env_value WEBCHAT_ENABLED | tr '[:upper:]' '[:lower:]')" in
-    false|0|no|off) ;;
-    *) info "  Chat dei condomini:                          ${B}https://$host/${N}" ;;
-  esac
+  info "  Admin (solo da questo computer):      ${B}http://127.0.0.1:$admin_port/${N}"
+  info "  Dashboard degli amministratori:       ${B}http://127.0.0.1:$port/${N}"
+  if public_ready; then
+    info "  Chat dei condomini:                   ${B}https://$host/c/<amministratore>/${N}"
+  else
+    warn "Chat non pubblicata: imposta dominio ed e-mail in «Indirizzo e porte» dell'admin, poi ./restart.sh"
+  fi
   info ""
-  info "  Log: docker compose logs -f   ·   Ferma: ./stop.sh   ·   Riavvia: ./restart.sh   ·   Modifica: ./reconfigure.sh"
-}
-
-# Rimette SETUP_COMPLETED=false: al prossimo ./start.sh si riapre la configurazione guidata.
-# Il file si riscrive al suo posto (cat >), così restano proprietario e permessi.
-mark_incomplete() {
-  [ -f "$ENV_FILE" ] || return 0
-  local tmp
-  tmp="$(mktemp)"
-  awk 'BEGIN { done = 0 }
-       /^[[:space:]]*SETUP_COMPLETED[[:space:]]*=/ { if (!done) print "SETUP_COMPLETED=false"; done = 1; next }
-       { print }
-       END { if (!done) print "SETUP_COMPLETED=false" }' "$ENV_FILE" >"$tmp"
-  cat "$tmp" >"$ENV_FILE"
-  rm -f "$tmp"
+  info "  Log: docker compose logs -f   ·   Ferma: ./stop.sh   ·   Riavvia: ./restart.sh"
 }

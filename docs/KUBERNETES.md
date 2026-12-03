@@ -1,5 +1,9 @@
 # Kubernetes (Kind di control-plane/k8s)
 
+> **Più amministratori.** Le impostazioni dell'admin partono da `.env` (copiato nel cluster la prima volta), quelle degli amministratori sono nel database: `make admin` apre l'interfaccia dell'admin
+> (<http://127.0.0.1:8086/>), `make dashboard` quella degli amministratori. `email.toml` e le variabili dei canali nel
+> Secret `condominio-env` non servono più. Le chat web sono su `/condominio/c/<nome utente>/`.
+
 In alternativa a docker compose, l'Assistente gira sul cluster Kind di
 [`../control-plane/k8s`](../../control-plane/k8s), accanto a sprar, con lo stesso schema:
 il cluster espone solo Contour, ogni app aggiunge il proprio percorso su `ingress-root`.

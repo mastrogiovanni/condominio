@@ -1,7 +1,11 @@
 """Test dei controlli lato bot. Esecuzione: ./tests/run.sh"""
+import json
 import os
+import tempfile
 import unittest
 from unittest import mock
+
+from tests.comune import tenant
 
 
 class TestSecurity(unittest.TestCase):
@@ -17,34 +21,10 @@ class TestSecurity(unittest.TestCase):
         self.assertTrue(sanitize_input("!ls")[0].startswith("Messaggio del condomino:"))
 
     def test_rate_limit(self):
-        with mock.patch.dict(os.environ, {"RATE_LIMIT_MESSAGES": "3", "RATE_LIMIT_DAILY": "100"}):
-            from security import RateLimiter
-            rl = RateLimiter()
+        from security import RateLimiter
+        rl = RateLimiter(lambda: {"RATE_LIMIT_MESSAGES": "3", "RATE_LIMIT_DAILY": "100"})
         self.assertEqual([rl.check(1) for _ in range(4)], [None, None, None, "troppi messaggi ravvicinati"])
         self.assertIsNone(rl.check(2))  # utenti indipendenti
-
-    def test_access(self):
-        from security import AccessControl
-        with mock.patch.dict(os.environ, {"ALLOWED_USER_IDS": "10, 20", "ALLOWED_CHAT_IDS": "-500"}):
-            ac = AccessControl()
-        self.assertTrue(ac.is_allowed(10, 99))
-        self.assertTrue(ac.is_allowed(77, -500))
-        self.assertFalse(ac.is_allowed(77, 99))
-
-    def test_whatsapp_access(self):
-        from security import WhatsAppAccess
-        with mock.patch.dict(os.environ, {"WHATSAPP_ALLOWED_SENDERS": ""}):
-            ac = WhatsAppAccess()
-        self.assertFalse(ac.configured)            # vuota = nessuno, non "tutti"
-        self.assertFalse(ac.is_allowed("393331234567"))
-        self.assertFalse(ac.is_allowed(""))
-        with mock.patch.dict(os.environ, {"WHATSAPP_ALLOWED_SENDERS": "+39 333 1234567, 393407654321"}):
-            ac = WhatsAppAccess()
-        self.assertTrue(ac.is_allowed("393331234567"))
-        self.assertTrue(ac.is_allowed("393407654321"))
-        self.assertFalse(ac.is_allowed("393330000000"))
-        with mock.patch.dict(os.environ, {"WHATSAPP_ALLOWED_SENDERS": "*"}):
-            self.assertTrue(WhatsAppAccess().is_allowed("393330000000"))
 
     def test_output_filter(self):
         from security import OutputFilter
@@ -53,79 +33,96 @@ class TestSecurity(unittest.TestCase):
         out = f.apply("chiave sk-segretissimo-123 in /srv/condominio/.env")
         self.assertNotIn("sk-segretissimo-123", out)
         self.assertNotIn("/srv/condominio", out)
+        # Anche i segreti degli amministratori (database), aggiornati a ogni risposta
+        secrets = ["password-imap-1"]
+        f = OutputFilter("/srv/condominio", lambda: secrets)
+        self.assertNotIn("password-imap-1", f.apply("è password-imap-1"))
+        secrets.append("password-imap-2")
+        self.assertNotIn("password-imap-2", f.apply("è password-imap-2"))
 
-    def test_pi_env_and_command(self):
-        with mock.patch.dict(os.environ, {"BOT_API_KEY": "telegram-token", "OPENROUTER_API_KEY": "or-key",
-                                          "AWS_SECRET_ACCESS_KEY": "aws"}):
-            import pi_harness as bot
-            env = bot._pi_env()
-        self.assertNotIn("BOT_API_KEY", env)            # il token Telegram non arriva a Pi
-        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)  # né altre credenziali del sistema
+
+
+CEDHOUSE = dict(CEDHOUSE_ENABLED="true", CEDHOUSE_USERNAME="u", CEDHOUSE_PASSWORD="p")
+GESTENDO = dict(GESTENDO_ENABLED="true", GESTENDO_USERNAME="gu", GESTENDO_PASSWORD="gp")
+
+
+class TestHarness(unittest.TestCase):
+    def harness(self, user_id=1, system=None, **values):
+        from pi_harness import Harness
+        from impostazioni import SISTEMA
+        return Harness(tenant(user_id, **values), SISTEMA.load(system or {"OPENROUTER_API_KEY": "or-key"}))
+
+    def test_env_and_command(self):
+        import pi_harness as bot
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://x", "AWS_SECRET_ACCESS_KEY": "aws"}):
+            env = self.harness(BOT_API_KEY="telegram-token", **{"email_password": "imap"}).env()
+        for secret in ("postgresql://x", "aws", "telegram-token", "imap"):
+            self.assertNotIn(secret, env.values())  # Pi non riceve credenziali che non gli servono
         self.assertEqual(env["OPENROUTER_API_KEY"], "or-key")
-        cmd = bot.PiSession(1).build_command()
+        session = bot.PiSession(1, self.harness(**CEDHOUSE, **GESTENDO))
+        cmd = session.build_command()
         for flag in ("--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates"):
             self.assertIn(flag, cmd)
         tools = cmd[cmd.index("--tools") + 1].split(",")
         base = {"read", "elenca_documenti", "cerca_documenti", "leggi_documento"}
-        expected = set(base)
-        if bot.CEDHOUSE_ENABLED:
-            expected |= set(bot.CEDHOUSE_TOOLS)
-            self.assertIn(os.path.join(bot.HARNESS_DIR, "cedhouse.ts"), cmd)
-        if bot.GESTENDO_ENABLED:
-            expected |= set(bot.GESTENDO_TOOLS)
-            self.assertIn(os.path.join(bot.HARNESS_DIR, "gestendo.ts"), cmd)
-        self.assertEqual(set(tools), expected)
-        # sessioni separate per chat
-        self.assertNotEqual(bot.PiSession(1).session_dir, bot.PiSession(2).session_dir)
+        self.assertEqual(set(tools), base | set(bot.CEDHOUSE_TOOLS) | set(bot.GESTENDO_TOOLS))
+        self.assertEqual(set(self.harness().tools), base)
+        for ext in ("cedhouse.ts", "gestendo.ts"):
+            self.assertIn(os.path.join(bot.HARNESS_DIR, ext), cmd)
+        # sessioni separate per chat e per amministratore, anche con lo stesso id di chat
+        dirs = {bot.PiSession(c, self.harness(u)).session_dir for c in (1, 2) for u in (1, 2)}
+        self.assertEqual(len(dirs), 4)
 
-
-    def test_cedhouse_env(self):
+    def test_only_the_model_key_in_use(self):
         import pi_harness as bot
-        with mock.patch.object(bot, "CEDHOUSE_ENABLED", True), \
-             mock.patch.dict(os.environ, {"CEDHOUSE_USERNAME": "u", "CEDHOUSE_PASSWORD": "p", "BOT_API_KEY": "t"}):
-            env = bot._pi_env("/tmp/sessione")
-        self.assertEqual(env["CEDHOUSE_PASSWORD"], "p")  # serve all'estensione per avviare il server MCP
-        self.assertEqual(env["CONDOMINIO_SESSION_DIR"], "/tmp/sessione")
-        self.assertNotIn("BOT_API_KEY", env)
-        # mai il soggetto o il condominio dall'ambiente del bot: li decide l'identificazione
-        self.assertNotIn("CEDHOUSE_SOGGETTO", env)
-        with mock.patch.object(bot, "CEDHOUSE_ENABLED", False), mock.patch.dict(os.environ, {"CEDHOUSE_PASSWORD": "p"}):
-            self.assertNotIn("CEDHOUSE_PASSWORD", bot._pi_env("/tmp/sessione"))
+        with mock.patch.object(bot, "PI_ENV_PASSTHROUGH", []):  # può venire dal .env locale
+            env = self.harness(system={"PI_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "a", "OPENROUTER_API_KEY": "o"}).env()
+        self.assertEqual((env["ANTHROPIC_API_KEY"], "OPENROUTER_API_KEY" in env), ("a", False))
 
-    def test_document_archive_env(self):
-        """Archivio dei documenti: Redis, volume, chat e modello dell'harness arrivano al server MCP."""
+    def test_connectors_use_the_credentials_of_their_amministratore(self):
+        one = self.harness(1, **CEDHOUSE, **GESTENDO).env("/tmp/s", "web-abc")
+        two = self.harness(2, **{**CEDHOUSE, "CEDHOUSE_PASSWORD": "altra"}).env("/tmp/s")
+        self.assertEqual((one["CEDHOUSE_PASSWORD"], one["GESTENDO_PASSWORD"]), ("p", "gp"))
+        self.assertEqual(two["CEDHOUSE_PASSWORD"], "altra")
+        self.assertNotIn("GESTENDO_PASSWORD", two)
+        self.assertEqual(one["CONDOMINIO_SESSION_DIR"], "/tmp/s")
+        # mai il soggetto o il condominio: li decide l'identificazione
+        self.assertNotIn("CEDHOUSE_SOGGETTO", one)
+        self.assertNotIn("GESTENDO_SOLA_LETTURA", one)
+        off = self.harness(**{**CEDHOUSE, "CEDHOUSE_ENABLED": "false"}).env("/tmp/s")
+        self.assertNotIn("CEDHOUSE_PASSWORD", off)
+
+    def test_email_drafts_carry_the_user_id(self):
+        h = self.harness(7, EMAIL_ENABLED="true", **CEDHOUSE)
+        self.assertIn("prepara_email_dati_personali", h.tools)
+        self.assertEqual(json.loads(h.env()["EMAIL_DRAFT_COMMAND"])[-2:], ["--user-id", "7"])
+        self.assertNotIn("prepara_email_dati_personali", self.harness(EMAIL_ENABLED="true").tools)  # senza portale non serve
+
+    def test_document_archive_is_separate(self):
         import pi_harness as bot
-        with mock.patch.object(bot, "CEDHOUSE_ENABLED", True), \
-             mock.patch.object(bot, "CONVERSION_MODEL", "google/gemini-3.1-flash-lite"), \
-             mock.patch.dict(os.environ, {"REDIS_URL": "redis://redis:6379/0", "CONDOMINIO_DOCUMENTS_DIR": "/data/d"}):
-            env = bot._pi_env("/tmp/sessione", "web-abc")
-        self.assertEqual(env["REDIS_URL"], "redis://redis:6379/0")
-        self.assertEqual(env["CONDOMINIO_DOCUMENTS_DIR"], "/data/d")
-        self.assertEqual(env["CONDOMINIO_CHAT_ID"], "web-abc")
+        with mock.patch.object(bot, "DOCUMENTS_ROOT", "/data/d"), \
+             mock.patch.dict(os.environ, {"REDIS_URL": "redis://redis:6379/0"}):
+            env = self.harness(3, **CEDHOUSE).env("/tmp/s", "web-abc")
+        self.assertEqual((env["CONDOMINIO_DOCUMENTS_DIR"], env["CONDOMINIO_REDIS_PREFIX"], env["CONDOMINIO_CHAT_ID"]),
+                         ("/data/d/3", "u3:documento", "web-abc"))
         self.assertEqual(env["CONDOMINIO_CONVERSION_MODEL"], "google/gemini-3.1-flash-lite")
-        with mock.patch.object(bot, "CEDHOUSE_ENABLED", False), mock.patch.dict(os.environ, {"REDIS_URL": "redis://x"}):
-            self.assertNotIn("REDIS_URL", bot._pi_env("/tmp/sessione", "web-abc"))
 
-    def test_gestendo_env(self):
+    def test_documents_folder_never_falls_back_to_another_one(self):
         import pi_harness as bot
-        with mock.patch.object(bot, "GESTENDO_ENABLED", True), mock.patch.object(bot, "CEDHOUSE_ENABLED", False), \
-             mock.patch.dict(os.environ, {"GESTENDO_USERNAME": "u", "GESTENDO_PASSWORD": "p", "BOT_API_KEY": "t",
-                                          "GESTENDO_SOLA_LETTURA": "true"}):
-            env = bot._pi_env("/tmp/sessione")
-        self.assertEqual(env["GESTENDO_PASSWORD"], "p")  # serve all'estensione per avviare il server MCP
-        self.assertEqual(env["CONDOMINIO_SESSION_DIR"], "/tmp/sessione")  # elenco segnalazioni della chat
-        self.assertNotIn("BOT_API_KEY", env)
-        self.assertNotIn("GESTENDO_SOLA_LETTURA", env)  # lo decide l'estensione
-        with mock.patch.object(bot, "GESTENDO_ENABLED", False), mock.patch.dict(os.environ, {"GESTENDO_PASSWORD": "p"}):
-            self.assertNotIn("GESTENDO_PASSWORD", bot._pi_env("/tmp/sessione"))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bot, "DOCS_ROOT", tmp):
+            with open(os.path.join(tmp, "contatti.md"), "w") as f:
+                f.write("di un altro")
+            os.mkdir(os.path.join(tmp, "amm1"))
+            self.assertEqual(self.harness(1).docs_dir, os.path.join(tmp, "amm1"))
+            other = self.harness(2).docs_dir
+            self.assertFalse(other.startswith(tmp))
+            self.assertEqual(os.listdir(other), [])
 
-    def test_gestendo_disabled_by_default(self):
-        import importlib
-        import pi_harness as bot
-        with mock.patch.dict(os.environ, {"GESTENDO_USERNAME": "u", "GESTENDO_PASSWORD": "p"}):
-            os.environ.pop("GESTENDO_ENABLED", None)
-            self.assertFalse(importlib.reload(bot).GESTENDO_ENABLED)
-        importlib.reload(bot)
+    def test_fingerprint_follows_the_settings(self):
+        a, b = self.harness(**CEDHOUSE), self.harness(**CEDHOUSE)
+        self.assertEqual(a.fingerprint(), b.fingerprint())
+        self.assertNotEqual(a.fingerprint(), self.harness(**{**CEDHOUSE, "CEDHOUSE_PASSWORD": "x"}).fingerprint())
+        self.assertNotEqual(a.fingerprint(), self.harness(CONTATTI="nuovi", **CEDHOUSE).fingerprint())
 
 
 class TestOpenRouterZdr(unittest.TestCase):

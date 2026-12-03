@@ -1,48 +1,52 @@
 """Pi in modalità RPC: un processo per conversazione, con contesto e sessione isolati.
 
+Ogni conversazione è di un amministratore: documenti, contatti, connettori e cartelle sono i suoi
+(`Harness`, costruito dalle impostazioni nel database). Il modello e le sue chiavi sono dell'admin.
+
 Usato solo dal core (core.py). Vedi docs/SICUREZZA.md per le restrizioni applicate a Pi.
 """
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import shlex
+import shutil
 import sys
 import time
 import uuid
 from dataclasses import dataclass, field
 
-from config import env_flag
+from impostazioni import PROVIDER_KEYS, SISTEMA
+from tenants import Registry, Tenant
 
 log = logging.getLogger("condominio.pi")
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 HARNESS_DIR = os.path.join(PROJECT_DIR, "harness")
-DOCS_DIR = os.path.abspath(os.getenv("CONDOMINIO_DOCS_DIR", os.path.join(PROJECT_DIR, "documenti")))
+# Una sottocartella per amministratore: documenti/<nome utente>/
+DOCS_ROOT = os.path.abspath(os.getenv("CONDOMINIO_DOCS_DIR", os.path.join(PROJECT_DIR, "documenti")))
 # Guide (skill) caricate da Pi: la demo (compose.demo.yaml) ne usa una cartella sua
 SKILLS_DIR = os.path.abspath(os.getenv("CONDOMINIO_SKILLS_DIR", os.path.join(HARNESS_DIR, "skills")))
 # Testo aggiunto in fondo al prompt di sistema (facoltativo): la demo vi descrive il suo contesto
 SYSTEM_APPEND = os.getenv("CONDOMINIO_SYSTEM_APPEND", "").strip()
 
 # Il prompt di sistema (harness/system.md) contiene il segnaposto {{CONTATTI}}, che a ogni
-# avvio di Pi diventa il contenuto di documenti/contatti.md: i recapiti si cambiano lì, senza
-# toccare il prompt né le skill.
+# avvio di Pi diventa il campo "Contatti" dell'amministratore o, se è vuoto, il contenuto di
+# documenti/<nome utente>/contatti.md.
 SYSTEM_PROMPT_TEMPLATE = os.path.join(HARNESS_DIR, "system.md")
 CONTACTS_FILE = "contatti.md"
 CONTACTS_PLACEHOLDER = "{{CONTATTI}}"
 NO_CONTACTS = "(Nessun recapito disponibile: se serve contattare l'amministrazione, suggerisci il portale.)"
 
-# --- Configurazione di Pi (tutta da .env) ------------------------------------
-PI_PROVIDER = os.getenv("PI_PROVIDER")
-PI_MODEL = os.getenv("PI_MODEL")
+# --- Configurazione di Pi ----------------------------------------------------
 # Directory di configurazione/sessioni di Pi locale al progetto, per non usare ~/.pi/agent
 PI_AGENT_DIR = os.path.abspath(os.getenv("PI_CODING_AGENT_DIR", os.path.join(PROJECT_DIR, ".pi-agent")))
 os.makedirs(PI_AGENT_DIR, exist_ok=True)
-# Variabili d'ambiente (es. chiavi API del provider) passate a Pi. Tutto il resto, compreso
-# il token Telegram, NON arriva al processo Pi.
-PI_ENV_PASSTHROUGH = [v for v in os.getenv("PI_ENV_PASSTHROUGH", "OPENROUTER_API_KEY").split(",") if v]
-PI_TIMEOUT = float(os.getenv("PI_TIMEOUT", "300"))      # secondi massimi per una risposta
+# Variabili d'ambiente in più da passare a Pi (la chiave del modello scelto dall'admin c'è sempre)
+PI_ENV_PASSTHROUGH = [v for v in os.getenv("PI_ENV_PASSTHROUGH", "").split(",") if v]
+PI_TIMEOUT = 300.0      # secondi massimi per una risposta, se l'admin non ne sceglie altri
 PI_IDLE_TIMEOUT = float(os.getenv("PI_IDLE_TIMEOUT", "900"))  # chiude i processi inattivi
 PI_MAX_PROCESSES = int(os.getenv("PI_MAX_PROCESSES", "10"))
 
@@ -103,7 +107,7 @@ def ensure_openrouter_zdr(agent_dir: str = PI_AGENT_DIR) -> None:
 ensure_openrouter_zdr()
 
 
-def contacts_text(docs_dir: str = DOCS_DIR) -> str:
+def contacts_text(docs_dir: str) -> str:
     """Contenuto di contatti.md senza il titolo "# ...", o NO_CONTACTS se manca o è vuoto."""
     try:
         with open(os.path.join(docs_dir, CONTACTS_FILE), encoding="utf-8") as f:
@@ -115,10 +119,11 @@ def contacts_text(docs_dir: str = DOCS_DIR) -> str:
     return "\n".join(lines).strip() or NO_CONTACTS
 
 
-def render_system_prompt(agent_dir: str = PI_AGENT_DIR, docs_dir: str = DOCS_DIR) -> str:
+def render_system_prompt(agent_dir: str, docs_dir: str, contacts: str = "") -> str:
     """Scrive in <agent_dir>/system.md il prompt con i contatti attuali e ne restituisce il percorso."""
+    os.makedirs(agent_dir, exist_ok=True)
     with open(SYSTEM_PROMPT_TEMPLATE, encoding="utf-8") as f:
-        prompt = f.read().replace(CONTACTS_PLACEHOLDER, contacts_text(docs_dir))
+        prompt = f.read().replace(CONTACTS_PLACEHOLDER, contacts.strip() or contacts_text(docs_dir))
     path = os.path.join(agent_dir, "system.md")
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -126,20 +131,14 @@ def render_system_prompt(agent_dir: str = PI_AGENT_DIR, docs_dir: str = DOCS_DIR
     os.replace(tmp, path)
     return path
 
+
+
 # --- Portale CedHouse (server MCP in mcp/, collegato a Pi da harness/cedhouse.ts) ---------
-CEDHOUSE_ENABLED = env_flag("CEDHOUSE_ENABLED") and bool(
-    os.getenv("CEDHOUSE_PHPSESSID") or (os.getenv("CEDHOUSE_USERNAME") and os.getenv("CEDHOUSE_PASSWORD"))
-)
 CEDHOUSE_MCP_COMMAND = os.getenv("CEDHOUSE_MCP_COMMAND") or os.path.join(PROJECT_DIR, "mcp", ".venv", "bin", "cedhouse-mcp")
 # Arrivano al processo Pi solo perché l'estensione le passi al server MCP: il modello non ha
 # strumenti per leggere l'ambiente.
-CEDHOUSE_ENV = ("CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD", "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL", "CEDHOUSE_LOG_LEVEL",
-                # Archivio dei documenti scaricati (mcp/src/cedhouse_mcp/documents.py)
-                "REDIS_URL", "CONDOMINIO_DOCUMENTS_DIR")
-# I documenti scaricati si convertono in Markdown con lo stesso modello dell'harness (su OpenRouter)
-CONVERSION_MODEL = os.getenv("CONDOMINIO_CONVERSION_MODEL") or (
-    PI_MODEL.removeprefix("openrouter/") if PI_MODEL and (PI_PROVIDER or "openrouter") == "openrouter" else ""
-)
+CEDHOUSE_KEYS = ("CEDHOUSE_USERNAME", "CEDHOUSE_PASSWORD", "CEDHOUSE_PHPSESSID", "CEDHOUSE_BASE_URL")
+DOCUMENTS_ROOT = os.getenv("CONDOMINIO_DOCUMENTS_DIR", "")  # una sottocartella per amministratore
 # Strumenti registrati da harness/cedhouse.ts (stessi nomi di PORTALE_TOOLS)
 CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
     "rate_da_pagare", "versamenti", "ultima_detrazione_fiscale", "regolamento_condominio",
@@ -148,26 +147,130 @@ CEDHOUSE_TOOLS = ["identifica_condomino"] + ["portale_" + t for t in (
 )]
 # I dati personali del portale si mandano con una bozza di e-mail (servizio e-mail, cartella Bozze):
 # harness/cedhouse.ts lancia draft_email.py, che mette la richiesta nella coda NATS.
-EMAIL_DRAFTS_ENABLED = CEDHOUSE_ENABLED and env_flag("EMAIL_DRAFTS_ENABLED", default=True)
+EMAIL_TOOL = "prepara_email_dati_personali"
 EMAIL_DRAFT_COMMAND = [sys.executable, os.path.join(PROJECT_DIR, "draft_email.py")]
-if EMAIL_DRAFTS_ENABLED:
-    CEDHOUSE_TOOLS.append("prepara_email_dati_personali")
 
 # --- Segnalazione guasti su Gestendo (server MCP in mcp/, collegato da harness/gestendo.ts) ---
-# Spento di default: crea interventi reali presso la ditta di manutenzione.
-GESTENDO_ENABLED = env_flag("GESTENDO_ENABLED", default=False) and bool(
-    os.getenv("GESTENDO_USERNAME") and os.getenv("GESTENDO_PASSWORD")
-)
 GESTENDO_MCP_COMMAND = os.getenv("GESTENDO_MCP_COMMAND") or os.path.join(PROJECT_DIR, "mcp", ".venv", "bin", "gestendo-mcp")
-GESTENDO_ENV = ("GESTENDO_USERNAME", "GESTENDO_PASSWORD", "GESTENDO_BASE_URL", "GESTENDO_AMMINISTRATORE",
-                "GESTENDO_LOG_LEVEL", "GESTENDO_MAX_SEGNALAZIONI_GIORNO")
+GESTENDO_KEYS = ("GESTENDO_USERNAME", "GESTENDO_PASSWORD", "GESTENDO_BASE_URL", "GESTENDO_AMMINISTRATORE",
+                 "GESTENDO_MAX_SEGNALAZIONI_GIORNO")
 # Strumenti registrati da harness/gestendo.ts (stessi nomi di GESTENDO_TOOLS)
 GESTENDO_TOOLS = ["segnala_guasto", "stato_segnalazioni"]
 
-# Unici strumenti che Pi può usare (vedi harness/guard.ts)
-PI_TOOLS = ",".join(["read", "elenca_documenti", "cerca_documenti", "leggi_documento"]
-                    + (CEDHOUSE_TOOLS if CEDHOUSE_ENABLED else [])
-                    + (GESTENDO_TOOLS if GESTENDO_ENABLED else []))
+
+def user_dir(user_id: int) -> str:
+    """Cartella dei dati di un amministratore (sessioni Pi, prompt)."""
+    return os.path.join(PI_AGENT_DIR, "users", str(int(user_id)))
+
+
+def sessions_dir(user_id: int) -> str:
+    return os.path.join(user_dir(user_id), "sessions")
+
+
+def downloads_dir(user_id: int) -> str:
+    """File scaricati dal portale per un amministratore."""
+    return os.path.join(DOCUMENTS_ROOT, str(int(user_id))) if DOCUMENTS_ROOT else ""
+
+
+def redis_prefix(user_id: int) -> str:
+    """Prefisso delle chiavi Redis dei documenti: l'archivio di un amministratore non vede gli altri."""
+    return f"u{int(user_id)}:documento"
+
+
+class Harness:
+    """Tutto ciò che serve ad avviare Pi per un amministratore, con le impostazioni di adesso."""
+
+    def __init__(self, tenant: Tenant, system: dict[str, str]):
+        self.tenant, self.system = tenant, system
+        self.user_id = tenant.id
+        self.provider = system.get("PI_PROVIDER") or ""
+        self.model = system.get("PI_MODEL") or ""
+        self.timeout = float(system.get("PI_TIMEOUT") or PI_TIMEOUT)
+        self.dir = user_dir(tenant.id)
+        self.sessions_dir = sessions_dir(tenant.id)
+        self.cedhouse = tenant.flag("CEDHOUSE_ENABLED") and bool(
+            tenant.get("CEDHOUSE_PHPSESSID") or (tenant.get("CEDHOUSE_USERNAME") and tenant.get("CEDHOUSE_PASSWORD")))
+        self.gestendo = tenant.flag("GESTENDO_ENABLED") and bool(
+            tenant.get("GESTENDO_USERNAME") and tenant.get("GESTENDO_PASSWORD"))
+        self.email = self.cedhouse and tenant.flag("EMAIL_ENABLED")
+
+    @property
+    def docs_dir(self) -> str:
+        """documenti/<nome utente>; se non c'è, una cartella vuota: mai i documenti di un altro."""
+        path = os.path.join(DOCS_ROOT, self.tenant.username)
+        if not os.path.isdir(path):
+            path = os.path.join(self.dir, "documenti")
+            os.makedirs(path, exist_ok=True)
+        return path
+
+    @property
+    def tools(self) -> list[str]:
+        """Unici strumenti che Pi può usare (vedi harness/guard.ts)."""
+        return (["read", "elenca_documenti", "cerca_documenti", "leggi_documento"]
+                + (CEDHOUSE_TOOLS if self.cedhouse else [])
+                + ([EMAIL_TOOL] if self.email else [])
+                + (GESTENDO_TOOLS if self.gestendo else []))
+
+    def _settings(self, keys) -> dict[str, str]:
+        return {k: self.tenant.get(k) for k in keys if self.tenant.get(k)}
+
+    def env(self, session_dir: str | None = None, chat_id: int | str | None = None) -> dict[str, str]:
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TZ", *PI_ENV_PASSTHROUGH) if k in os.environ}
+        key = PROVIDER_KEYS.get(self.provider)
+        if key and self.system.get(key):
+            env[key] = self.system[key]
+        env.update({
+            "PI_CODING_AGENT_DIR": PI_AGENT_DIR,
+            "PI_OFFLINE": "1",  # niente controlli aggiornamenti/rete all'avvio
+            "CONDOMINIO_DOCS_DIR": self.docs_dir,
+            "CONDOMINIO_SKILLS_DIR": SKILLS_DIR,
+        })
+        if self.cedhouse:
+            env.update(self._settings(CEDHOUSE_KEYS))
+            env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
+            # Archivio dei documenti scaricati (mcp/src/cedhouse_mcp/documents.py)
+            if os.getenv("REDIS_URL"):
+                env["REDIS_URL"] = os.environ["REDIS_URL"]
+                env["CONDOMINIO_REDIS_PREFIX"] = redis_prefix(self.user_id)
+            if DOCUMENTS_ROOT:
+                env["CONDOMINIO_DOCUMENTS_DIR"] = downloads_dir(self.user_id)
+            # I documenti si convertono in Markdown con lo stesso modello dell'harness (su OpenRouter)
+            model = os.getenv("CONDOMINIO_CONVERSION_MODEL") or (
+                self.model.removeprefix("openrouter/") if self.provider == "openrouter" else "")
+            if model:
+                env["CONDOMINIO_CONVERSION_MODEL"] = model
+            if chat_id is not None:
+                env["CONDOMINIO_CHAT_ID"] = str(chat_id)  # salvato con i documenti che la chat scarica
+        if self.email:
+            env["EMAIL_DRAFT_COMMAND"] = json.dumps([*EMAIL_DRAFT_COMMAND, "--user-id", str(self.user_id)])
+            if os.getenv("NATS_URL"):
+                env["NATS_URL"] = os.environ["NATS_URL"]
+        if self.gestendo:
+            env.update(self._settings(GESTENDO_KEYS))
+            env["GESTENDO_MCP_COMMAND"] = GESTENDO_MCP_COMMAND
+        if session_dir and (self.cedhouse or self.gestendo):
+            # qui le estensioni salvano l'identità del condomino e le segnalazioni della chat
+            env["CONDOMINIO_SESSION_DIR"] = session_dir
+        return env
+
+    def fingerprint(self) -> str:
+        """Cambia quando cambia qualcosa che Pi ha ricevuto all'avvio: allora va riavviato."""
+        data = [self.provider, self.model, self.tools, self.env(), self.tenant.get("CONTATTI")]
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def adopt_legacy_sessions(user_id: int) -> int:
+    """Sposta le sessioni Pi precedenti al multi-amministratore nella cartella di `user_id`."""
+    old, new, moved = os.path.join(PI_AGENT_DIR, "sessions"), sessions_dir(user_id), 0
+    if not os.path.isdir(old):
+        return 0
+    os.makedirs(new, exist_ok=True)
+    for name in os.listdir(old):
+        if not os.path.exists(os.path.join(new, name)):  # una chat già ripartita non si sovrascrive
+            shutil.move(os.path.join(old, name), os.path.join(new, name))
+            moved += 1
+    return moved
+
 
 def _text_of(message: dict) -> str:
     """Estrae il testo da un AssistantMessage di Pi."""
@@ -202,44 +305,17 @@ def _describe_tool_call(name: str, args: dict | None) -> str:
     return f"{name}: {values[0]}" if values else name  # il primo argomento è il percorso o la ricerca
 
 
-def _pi_env(session_dir: str | None = None, chat_id: int | str | None = None) -> dict:
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TZ") if k in os.environ}
-    env.update({k: os.environ[k] for k in PI_ENV_PASSTHROUGH if k in os.environ})
-    env.update({
-        "PI_CODING_AGENT_DIR": PI_AGENT_DIR,
-        "PI_OFFLINE": "1",  # niente controlli aggiornamenti/rete all'avvio
-        "CONDOMINIO_DOCS_DIR": DOCS_DIR,
-        "CONDOMINIO_SKILLS_DIR": SKILLS_DIR,
-    })
-    if CEDHOUSE_ENABLED:
-        env.update({k: os.environ[k] for k in CEDHOUSE_ENV if k in os.environ})
-        env["CEDHOUSE_MCP_COMMAND"] = CEDHOUSE_MCP_COMMAND
-        if CONVERSION_MODEL:
-            env["CONDOMINIO_CONVERSION_MODEL"] = CONVERSION_MODEL
-        if chat_id is not None:
-            env["CONDOMINIO_CHAT_ID"] = str(chat_id)  # salvato con i documenti che la chat scarica
-    if EMAIL_DRAFTS_ENABLED:
-        env["EMAIL_DRAFT_COMMAND"] = json.dumps(EMAIL_DRAFT_COMMAND)
-        if os.getenv("NATS_URL"):
-            env["NATS_URL"] = os.environ["NATS_URL"]
-    if GESTENDO_ENABLED:
-        env.update({k: os.environ[k] for k in GESTENDO_ENV if k in os.environ})
-        env["GESTENDO_MCP_COMMAND"] = GESTENDO_MCP_COMMAND
-    if session_dir and (CEDHOUSE_ENABLED or GESTENDO_ENABLED):
-        # qui le estensioni salvano l'identità del condomino e le segnalazioni della chat
-        env["CONDOMINIO_SESSION_DIR"] = session_dir
-    return env
-
-
 class PiSession:
     """Un processo Pi in modalità RPC dedicato a UNA chat (contesto isolato)."""
 
-    def __init__(self, chat_id: int | str):
+    def __init__(self, chat_id: int | str, harness: Harness):
         self.chat_id = chat_id
+        self.harness = harness       # impostazioni attuali (le aggiorna SessionPool.get)
+        self.started_with = None     # impronta delle impostazioni con cui è partito il processo
         self.process = None
         self.lock = asyncio.Lock()
         self.last_used = time.monotonic()
-        self.session_dir = os.path.join(PI_AGENT_DIR, "sessions", f"chat-{chat_id}")
+        self.session_dir = os.path.join(harness.sessions_dir, f"chat-{chat_id}")
         self.state_file = os.path.join(self.session_dir, CONVERSATION_STATE_FILE)
 
     @property
@@ -248,21 +324,22 @@ class PiSession:
 
     def build_command(self) -> list[str]:
         cmd = ["pi", "--mode", "rpc"]
-        if PI_PROVIDER:
-            cmd += ["--provider", PI_PROVIDER]
-        if PI_MODEL:
-            cmd += ["--model", PI_MODEL]
+        h = self.harness
+        if h.provider:
+            cmd += ["--provider", h.provider]
+        if h.model:
+            cmd += ["--model", h.model]
         cmd += [
             # Solo le risorse che indichiamo esplicitamente
             "--no-extensions", "-e", os.path.join(HARNESS_DIR, "guard.ts"),
-            *(["-e", os.path.join(HARNESS_DIR, "cedhouse.ts")] if CEDHOUSE_ENABLED else []),
-            *(["-e", os.path.join(HARNESS_DIR, "gestendo.ts")] if GESTENDO_ENABLED else []),
+            *(["-e", os.path.join(HARNESS_DIR, "cedhouse.ts")] if h.cedhouse else []),
+            *(["-e", os.path.join(HARNESS_DIR, "gestendo.ts")] if h.gestendo else []),
             "--no-skills", "--skill", SKILLS_DIR,
             "--no-prompt-templates", "--no-themes", "--no-context-files",
             # Niente bash/edit/write/...: solo gli strumenti di sola lettura del condominio
-            "--tools", PI_TOOLS,
-            # Prompt con i contatti di documenti/contatti.md (riletto a ogni avvio di Pi)
-            "--system-prompt", render_system_prompt(),
+            "--tools", ",".join(h.tools),
+            # Prompt con i contatti dell'amministratore (riletti a ogni avvio di Pi)
+            "--system-prompt", render_system_prompt(h.dir, h.docs_dir, h.tenant.get("CONTATTI")),
             *(["--append-system-prompt", SYSTEM_APPEND] if SYSTEM_APPEND else []),
             # Sessione persistente separata per ogni chat; dopo una chiusura si parte da una nuova
             "--session-dir", self.session_dir,
@@ -347,11 +424,12 @@ class PiSession:
             return
         os.makedirs(self.session_dir, exist_ok=True)
         cmd = self.build_command()
+        self.started_with = self.harness.fingerprint()
         log.info("COMMAND [chat %s]: %s", self.chat_id, shlex.join(cmd))
         self.process = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=DOCS_DIR,
-            env=_pi_env(self.session_dir, self.chat_id),
+            cwd=self.harness.docs_dir,
+            env=self.harness.env(self.session_dir, self.chat_id),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -385,6 +463,10 @@ class PiSession:
             reason = self.close_reason()
             if reason:
                 await self.close_conversation(reason)
+            if self.alive and self.started_with != self.harness.fingerprint():
+                log.info("Impostazioni cambiate: riavvio Pi della chat %s", self.chat_id)
+                self.stop()
+                await self.process.wait()
             await self.start_process()
 
             request_id = uuid.uuid4().hex
@@ -392,12 +474,12 @@ class PiSession:
             await self._send({"id": request_id, "type": "prompt", "message": prompt})
 
             try:
-                result = await asyncio.wait_for(self._read_until_done(request_id), PI_TIMEOUT)
+                result = await asyncio.wait_for(self._read_until_done(request_id), self.harness.timeout)
             except asyncio.TimeoutError:
                 # Lo stream è in uno stato indefinito: meglio riavviare Pi al prossimo messaggio
-                log.error("Timeout (%ss) in attesa di Pi: termino il processo", PI_TIMEOUT)
+                log.error("Timeout (%ss) in attesa di Pi: termino il processo", self.harness.timeout)
                 self.stop()
-                result = PiResult(error=f"timeout dopo {PI_TIMEOUT:.0f} s")
+                result = PiResult(error=f"timeout dopo {self.harness.timeout:.0f} s")
             finally:
                 self.last_used = time.monotonic()
             try:
@@ -477,16 +559,30 @@ class PiSession:
                 )
 
 
+class UnknownTenant(LookupError):
+    """Amministratore inesistente o disattivato."""
+
+
 class SessionPool:
-    """Una PiSession per chat; chiude i processi inattivi e limita quelli attivi."""
+    """Una PiSession per chat di ogni amministratore; chiude i processi inattivi e limita quelli attivi."""
 
-    def __init__(self):
-        self.sessions: dict[int | str, PiSession] = {}
+    def __init__(self, registry: Registry):
+        self.registry = registry
+        self.sessions: dict[tuple[int, str], PiSession] = {}
 
-    def get(self, chat_id: int | str) -> PiSession:
-        session = self.sessions.get(chat_id)
+    def _session(self, user_id: int, chat_id: str) -> PiSession:
+        tenant = self.registry.get(user_id)
+        if tenant is None:
+            raise UnknownTenant(f"amministratore {user_id} inesistente o disattivato")
+        harness = Harness(tenant, SISTEMA.load(self.registry.system))
+        session = self.sessions.get((tenant.id, str(chat_id)))
         if session is None:
-            session = self.sessions[chat_id] = PiSession(chat_id)
+            session = self.sessions[tenant.id, str(chat_id)] = PiSession(chat_id, harness)
+        session.harness = harness
+        return session
+
+    def get(self, user_id: int, chat_id: int | str) -> PiSession:
+        session = self._session(user_id, chat_id)
         # Troppi processi attivi: chiudi quelli inattivi da più tempo (la sessione resta su disco)
         alive = sorted((s for s in self.sessions.values() if s.alive and not s.lock.locked()
                         and s is not session), key=lambda s: s.last_used)
@@ -497,13 +593,13 @@ class SessionPool:
         return session
 
     @contextlib.asynccontextmanager
-    async def exclusive(self, chat_id: str, timeout: float = 30):
+    async def exclusive(self, user_id: int, chat_id: str, timeout: float = 30):
         """Ferma il processo Pi della chat e impedisce di riavviarlo finché il blocco è tenuto.
 
         Serve a cancellare identità o trascrizione: Pi le tiene in memoria e le riscriverebbe.
         Attende la fine di una risposta in corso; dopo `timeout` secondi solleva TimeoutError.
         """
-        session = self.sessions.setdefault(chat_id, PiSession(chat_id))
+        session = self._session(user_id, chat_id)
         await asyncio.wait_for(session.lock.acquire(), timeout)
         try:
             if session.alive:

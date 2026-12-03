@@ -7,6 +7,9 @@
   Il servizio invia solo risposte di servizio (testo libero) entro la finestra di 24 ore aperta
   dall'ultimo messaggio dell'utente: fuori finestra Meta risponde 131047 e la risposta si scarta.
 
+Un solo account Meta (token e App Secret dell'admin) con uno o più numeri: quello comune e quelli riservati
+a un amministratore. Ogni messaggio dice a quale numero è arrivato (phone_number_id); si risponde dallo stesso.
+
 Gli eventi passati a `on_message` hanno la stessa forma di quelli del ponte Baileys
 ({"id", "jid", "sender", "name", "text"}) più "type" (tipo del messaggio WhatsApp).
 """
@@ -94,8 +97,8 @@ def message_text(msg: dict) -> str | None:
     return None
 
 
-def parse_webhook(payload: dict, phone_number_id: str) -> tuple[list[dict], list[dict]]:
-    """Messaggi ricevuti e notifiche di stato destinati al nostro numero (gli altri si ignorano)."""
+def parse_webhook(payload: dict, phone_number_ids) -> tuple[list[dict], list[dict]]:
+    """Messaggi ricevuti e notifiche di stato destinati ai nostri numeri (gli altri si ignorano)."""
     messages, statuses = [], []
     if payload.get("object") != "whatsapp_business_account":
         return messages, statuses
@@ -104,7 +107,8 @@ def parse_webhook(payload: dict, phone_number_id: str) -> tuple[list[dict], list
             if change.get("field") != "messages":
                 continue
             value = change.get("value") or {}
-            if str((value.get("metadata") or {}).get("phone_number_id")) != str(phone_number_id):
+            phone_number_id = str((value.get("metadata") or {}).get("phone_number_id"))
+            if phone_number_id not in phone_number_ids:
                 continue
             names = {c.get("wa_id"): (c.get("profile") or {}).get("name") for c in value.get("contacts") or []}
             for msg in value.get("messages") or []:
@@ -118,6 +122,7 @@ def parse_webhook(payload: dict, phone_number_id: str) -> tuple[list[dict], list
                     "name": names.get(msg.get("from")),
                     "text": message_text(msg),
                     "type": msg.get("type"),
+                    "phone_number_id": phone_number_id,  # la linea a cui ha scritto
                 })
             statuses.extend(value.get("statuses") or [])
     return messages, statuses
@@ -126,30 +131,36 @@ def parse_webhook(payload: dict, phone_number_id: str) -> tuple[list[dict], list
 class WhatsAppCloud:
     """Webhook e client della Cloud API, con la stessa interfaccia del ponte (status, run, send, close)."""
 
-    def __init__(self, on_message, *, access_token: str, phone_number_id: str, app_secret: str,
-                 verify_token: str, api_version: str = DEFAULT_API_VERSION, port: int = 8082,
-                 path: str = "/whatsapp/webhook", graph_url: str = GRAPH_URL):
+    def __init__(self, on_message, config, *, port: int = 8082, path: str = "/whatsapp/webhook",
+                 graph_url: str = GRAPH_URL):
+        """`config()` restituisce le impostazioni di adesso: access_token, app_secret, verify_token,
+        api_version, phone_number_ids (insieme delle linee)."""
         self.on_message = on_message
-        self.access_token = access_token
-        self.phone_number_id = phone_number_id
-        self.app_secret = app_secret
-        self.verify_token = verify_token
-        self.api_version = api_version
+        self.config = config
         self.port = port
         self.path = path
         self.graph_url = graph_url.rstrip("/")
         self.status = {"state": "connecting", "qr": None, "me": None, "provider": "cloud", "error": None}
+        self.lines: dict[str, dict] = {}   # stato di ogni numero
         self._session: aiohttp.ClientSession | None = None
         self._runner: web.AppRunner | None = None
+        self._wake = asyncio.Event()
 
     # --- Configurazione --------------------------------------------------------
 
     def config_errors(self) -> list[str]:
-        missing = [name for name, value in (
-            ("WHATSAPP_ACCESS_TOKEN", self.access_token), ("WHATSAPP_PHONE_NUMBER_ID", self.phone_number_id),
-            ("WHATSAPP_APP_SECRET", self.app_secret), ("WHATSAPP_VERIFY_TOKEN", self.verify_token),
-        ) if not value]
-        return [f"{name} mancante" for name in missing]
+        c = self.config()
+        missing = [label for label, key in (
+            ("Token d'accesso", "access_token"), ("Phone number ID", "phone_number_ids"),
+            ("App Secret", "app_secret"), ("Verify token", "verify_token")) if not c.get(key)]
+        return [f"{label} mancante" for label in missing]
+
+    def changed(self) -> None:
+        """Impostazioni cambiate: si ricontrollano subito i numeri."""
+        self._wake.set()
+
+    def line_ready(self, phone_number_id: str) -> bool:
+        return self.lines.get(phone_number_id, {}).get("state") == "open"
 
     # --- Webhook ---------------------------------------------------------------
 
@@ -161,9 +172,9 @@ class WhatsAppCloud:
         return app
 
     async def handle_verify(self, request: web.Request) -> web.Response:
-        q = request.query
-        if (q.get("hub.mode") == "subscribe" and self.verify_token
-                and hmac.compare_digest(q.get("hub.verify_token", ""), self.verify_token)):
+        q, expected = request.query, self.config().get("verify_token") or ""
+        if (q.get("hub.mode") == "subscribe" and expected
+                and hmac.compare_digest(q.get("hub.verify_token", "").encode(), expected.encode())):
             log.info("Webhook WhatsApp verificato da Meta")
             return web.Response(text=q.get("hub.challenge", ""))
         log.warning("Verifica del webhook rifiutata: hub.verify_token errato")
@@ -171,14 +182,16 @@ class WhatsAppCloud:
 
     async def handle_notification(self, request: web.Request) -> web.Response:
         body = await request.read()
-        if not verify_signature(self.app_secret, body, request.headers.get("X-Hub-Signature-256")):
+        config = self.config()
+        # Senza App Secret nessuna firma è valida: la chiave vuota la conosce chiunque
+        if not config.get("app_secret") or not verify_signature(config["app_secret"], body, request.headers.get("X-Hub-Signature-256")):
             log.warning("Notifica WhatsApp con firma non valida: scartata")
             return web.Response(status=401, text="Firma non valida")
         try:
             payload = json.loads(body)
         except json.JSONDecodeError:
             return web.Response(status=400, text="JSON non valido")
-        messages, statuses = parse_webhook(payload, self.phone_number_id)
+        messages, statuses = parse_webhook(payload, config["phone_number_ids"])
         for st in statuses:
             if st.get("status") == "failed":
                 errors = "; ".join(f"{e.get('code')} {e.get('title')}" for e in st.get("errors") or [])
@@ -198,14 +211,15 @@ class WhatsAppCloud:
     def _http(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                headers={"Authorization": f"Bearer {self.access_token}"},
                 timeout=aiohttp.ClientTimeout(total=30))
         return self._session
 
     async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
-        url = f"{self.graph_url}/{self.api_version}/{path}"
+        config = self.config()
+        url = f"{self.graph_url}/{config.get("api_version") or DEFAULT_API_VERSION}/{path}"
         try:
-            async with self._http().request(method, url, json=payload) as resp:
+            async with self._http().request(
+                    method, url, json=payload, headers={"Authorization": f"Bearer {config.get('access_token')}"}) as resp:
                 try:
                     data = await resp.json(content_type=None)
                 except (json.JSONDecodeError, aiohttp.ContentTypeError):
@@ -221,26 +235,34 @@ class WhatsAppCloud:
             raise CloudApiError(f"Graph API non raggiungibile: {e}") from e
 
     async def check(self) -> None:
-        """Verifica token e numero; aggiorna lo stato per la dashboard."""
-        try:
-            info = await self._request(
-                "GET", f"{self.phone_number_id}?fields=display_phone_number,verified_name,quality_rating")
-        except CloudApiError as e:
-            if self.status["state"] != "error":
-                log.error("WhatsApp Cloud API: verifica non riuscita: %s", e)
-            self.status = {**self.status, "state": "error", "error": str(e)}
-            return
-        if self.status["state"] != "open":
-            log.info("WhatsApp Cloud API pronta: %s (%s)", info.get("display_phone_number"),
-                     info.get("verified_name"))
-        self.status = {**self.status, "state": "open", "error": None,
-                       "me": info.get("display_phone_number"), "verified_name": info.get("verified_name"),
-                       "quality_rating": info.get("quality_rating")}
+        """Verifica token e numeri; aggiorna lo stato per le dashboard."""
+        errors = self.config_errors()
+        ids = sorted(self.config().get("phone_number_ids") or [])
+        self.lines = {i: self.lines.get(i, {"state": "connecting"}) for i in ids}
+        for pid in ids:
+            before = self.lines[pid]["state"]
+            try:
+                info = await self._request("GET", f"{pid}?fields=display_phone_number,verified_name,quality_rating")
+            except CloudApiError as e:
+                if before != "error":
+                    log.error("WhatsApp Cloud API: numero %s non verificato: %s", pid, e)
+                self.lines[pid] = {**self.lines[pid], "state": "error", "error": str(e)}
+                continue
+            if before != "open":
+                log.info("WhatsApp Cloud API pronta: %s (%s)", info.get("display_phone_number"), info.get("verified_name"))
+            self.lines[pid] = {"state": "open", "error": None, "me": info.get("display_phone_number"),
+                               "verified_name": info.get("verified_name"), "quality_rating": info.get("quality_rating")}
+        ready = [line for line in self.lines.values() if line["state"] == "open"]
+        errors += [f"{pid}: {line['error']}" for pid, line in self.lines.items() if line["state"] == "error"]
+        first = ready[0] if ready else {}
+        self.status = {"state": "open" if ready else "error", "qr": None, "provider": "cloud",
+                       "error": "; ".join(errors) or None, "me": first.get("me"),
+                       "verified_name": first.get("verified_name"), "lines": self.lines}
 
-    async def send(self, to: str, text: str) -> None:
-        """Invia una risposta di servizio (testo libero); solleva CloudApiError se fallisce."""
+    async def send(self, to: str, text: str, line: str) -> None:
+        """Invia una risposta di servizio (testo libero) dal numero `line`; solleva CloudApiError se fallisce."""
         for part in split_text(text):
-            await self._request("POST", f"{self.phone_number_id}/messages", {
+            await self._request("POST", f"{line}/messages", {
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
                 "to": to,
@@ -248,29 +270,28 @@ class WhatsAppCloud:
                 "text": {"body": part, "preview_url": False},
             })
 
-    async def mark_read(self, message_id: str, typing: bool = True) -> None:
+    async def mark_read(self, message_id: str, line: str, typing: bool = True) -> None:
         """Spunte blu e, se richiesto, "sta scrivendo" (sparisce alla risposta o dopo 25 s)."""
         payload = {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
         if typing:
             payload["typing_indicator"] = {"type": "text"}
-        await self._request("POST", f"{self.phone_number_id}/messages", payload)
+        await self._request("POST", f"{line}/messages", payload)
 
     # --- Ciclo di vita ---------------------------------------------------------
 
     async def run(self) -> None:
-        errors = self.config_errors()
-        if errors:
-            self.status = {**self.status, "state": "error", "error": ", ".join(errors)}
-            log.error("WhatsApp Cloud API non configurata: %s", ", ".join(errors))
         self._runner = web.AppRunner(self.build_app(), access_log=None)
         await self._runner.setup()
         await web.TCPSite(self._runner, "0.0.0.0", self.port).start()
         log.info("Webhook WhatsApp in ascolto su :%s%s", self.port, self.path)
-        if errors:
-            await asyncio.Event().wait()  # resta in errore fino al riavvio con la configurazione giusta
         while True:
+            self._wake.clear()
             await self.check()
-            await asyncio.sleep(CHECK_INTERVAL if self.status["state"] == "open" else RETRY_INTERVAL)
+            ok = self.lines and all(line["state"] == "open" for line in self.lines.values())
+            try:
+                await asyncio.wait_for(self._wake.wait(), CHECK_INTERVAL if ok else RETRY_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
 
     async def close(self) -> None:
         if self._runner is not None:

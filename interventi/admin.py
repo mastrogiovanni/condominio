@@ -6,18 +6,17 @@ Con INTERVENTI_ADMIN_PASSWORD impostata chiede la password; senza, è aperta a c
 locale (come l'interfaccia di amministrazione del core) e rifiutata a chi arriva da Traefik."""
 import hmac
 import logging
-import re
 from datetime import datetime, timedelta, timezone
 
 import asyncpg
 from aiohttp import web
 
 from . import auth
+from .accounts import USERNAME_RE
 from .web_common import Invalido, body, errore, intero, invalid_middleware, ok, page, rows, static, testo
 
 log = logging.getLogger("interventi.admin")
 
-USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,39}$")
 POOL = web.AppKey("pool", asyncpg.Pool)
 CONFIG = web.AppKey("config", dict)
 THROTTLE = web.AppKey("throttle", auth.Throttle)

@@ -1,5 +1,10 @@
 # Architecture
 
+> **Più amministratori.** Dal passaggio a più amministratori le impostazioni sono nel database (`tenants.py`,
+> `impostazioni.py`) e ogni messaggio porta uno `user_id`. C'è un servizio in più, `admin` (porta 8086), e la dashboard
+> del core (8088) richiede il login. Dove qui si legge `.env`, `email.toml` o "un solo processo per chat", valgono il
+> [README](../README.md#di-chi-è-un-messaggio) e [SICUREZZA.md](SICUREZZA.md#separazione-tra-amministratori).
+
 The Condominium Assistant answers residents' questions on three channels (Telegram, WhatsApp and a
 web chat PWA) by running the Pi coding agent, locked down to read-only tools, over the documents in
 `documenti/` and, optionally, the CedHouse portal. A separate service saves e-mail drafts to an IMAP
@@ -84,11 +89,7 @@ flowchart TB
     IAC["Interventi AC dashboard<br/>ac.py :8091<br/>127.0.0.1:8093 or /interventi/amministratore/"]:::dashboard
   end
 
-  %% ---------------- Setup ----------------
-  subgraph C_SETUP["setup container - compose.setup.yaml, only until SETUP_COMPLETED=true"]
-    SETUP["Setup wizard<br/>configurazione.py + web/configurazione.*<br/>only 127.0.0.1:8088"]:::dashboard
-  end
-  ENV[(".env / email.toml")]:::volume
+  ENV[(".env (admin settings)")]:::volume
 
   %% ---------------- Databases and volumes ----------------
   subgraph DATA["Databases and volumes"]
@@ -106,7 +107,6 @@ flowchart TB
   ACU -->|"HTTPS"| TRAEFIK
   OPS -->|"localhost"| ADMIN
   OPS -->|"localhost"| IADM
-  OPS -->|"localhost"| SETUP
   LE -.->|"ACME certificates"| TRAEFIK
 
   %% ---------------- Edge routing ----------------
@@ -160,7 +160,6 @@ flowchart TB
   IAC --> INTMOD
   INTMOD -->|"schema interventi"| PG
 
-  SETUP -->|"writes"| ENV
 
   %% ---------------- Legend ----------------
   subgraph LEGEND["Legend"]

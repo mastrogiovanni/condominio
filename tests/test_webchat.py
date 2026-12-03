@@ -1,12 +1,14 @@
 """Chat web: cookie firmato, codice d'accesso, cronologia, eventi SSE, messa in coda e consegna delle risposte."""
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 
 from aiohttp.test_utils import TestClient, TestServer
 
 import webchat
+from tests.comune import registry, tenant
 
 
 class WebChatTest(unittest.IsolatedAsyncioTestCase):
@@ -294,31 +296,95 @@ class ContextRootTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status, 201)
 
 
-class BotWebStartupTest(unittest.TestCase):
-    """bot_web.main: codice vuoto = chat aperta; codice non valido = chat spenta."""
+class MultiWebChatTest(unittest.IsolatedAsyncioTestCase):
+    """Una chat per amministratore: è l'indirizzo a dire quale."""
 
-    def run_main(self, code):
-        import bot_web
-        from unittest import mock
-        env = {"WEBCHAT_ENABLED": "true", "WEBCHAT_ACCESS_CODE": code}
-        with mock.patch.dict("os.environ", env), \
-                mock.patch.object(bot_web, "idle") as idle, \
-                mock.patch.object(bot_web.asyncio, "run") as run, \
-                mock.patch.object(bot_web, "run_channel"), mock.patch.object(bot_web, "Bus"), \
-                mock.patch.object(bot_web, "WebChannel"):
-            bot_web.main()
-        return idle.called, run.called
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.calls = []
+        self.registry = registry(tenant(1, "rossi", WEBCHAT_ENABLED="true", WEBCHAT_WELCOME="Ciao da Rossi"),
+                                 tenant(2, "bianchi", WEBCHAT_ENABLED="true", WEBCHAT_ACCESS_CODE="K7P2Q"),
+                                 tenant(3, "verdi", WEBCHAT_ENABLED="false"),
+                                 tenant(4, "neri", WEBCHAT_ENABLED="true", WEBCHAT_ACCESS_CODE="sbagliato"),
+                                 WEBCHAT_DEFAULT_USER="rossi")
 
-    def test_empty_code_starts_open_chat(self):
-        self.assertEqual(self.run_main(""), (False, True))
-        self.assertEqual(self.run_main("   "), (False, True))
+        async def submit(user_id, chat_id, text, msg_id):
+            self.calls.append((user_id, chat_id, text))
+        self.chat = webchat.MultiWebChat(self.tmp.name, submit, self.registry)
+        self.client = TestClient(TestServer(self.chat.build_app()))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
 
-    def test_valid_code_starts(self):
-        self.assertEqual(self.run_main("AB12C"), (False, True))
+    async def test_address_chooses_the_amministratore(self):
+        await self.client.get("/c/rossi/api/session")
+        self.assertEqual((await self.client.post("/c/rossi/api/messages", json={"text": "Ciao"})).status, 201)
+        self.assertEqual((await self.client.get("/c/bianchi/api/session")).status, 200)
+        self.assertEqual((await self.client.post("/c/bianchi/api/messages", json={"text": "x"})).status, 401)  # serve il codice
+        self.assertEqual((await self.client.post("/c/bianchi/api/login", json={"code": "k7p2q"})).status, 200)
+        self.assertEqual((await self.client.post("/c/bianchi/api/messages", json={"text": "Salve"})).status, 201)
+        self.assertEqual([(u, t) for u, _, t in self.calls], [(1, "Ciao"), (2, "Salve")])
 
-    def test_invalid_code_does_not_start(self):
-        for bad in ("AB12", "ab-12", "TROPPOLUNGO"):
-            self.assertEqual(self.run_main(bad), (True, False), bad)
+    async def test_closed_or_unknown_addresses(self):
+        for path in ("/c/verdi/", "/c/neri/", "/c/nessuno/", "/c/nessuno/api/session", "/c/", "/c/../x"):
+            self.assertEqual((await self.client.get(path)).status, 404, path)
+        self.registry.tenants[1].attivo = False
+        self.assertEqual((await self.client.get("/c/rossi/")).status, 404)
+        self.assertEqual((await self.client.get("/")).status, 404)
+        self.assertEqual((await self.client.get("/privacy")).status, 200)  # la richiede Meta
+
+    async def test_static_files_and_redirect(self):
+        for path in ("/c/rossi/", "/c/rossi/app.js", "/c/rossi/manifest.webmanifest", "/", "/app.js"):
+            self.assertEqual((await self.client.get(path)).status, 200, path)
+        r = await self.client.get("/c/rossi", allow_redirects=False)
+        self.assertEqual((r.status, r.headers["Location"]), (308, "/c/rossi/"))
+        manifest = json.loads(await (await self.client.get("/c/rossi/manifest.webmanifest")).text())
+        self.assertNotIn("id", manifest)  # due chat installate sullo stesso telefono restano due app
+
+    async def test_cookie_of_one_chat_is_worthless_in_another(self):
+        self.registry.tenants[2].values["WEBCHAT_ACCESS_CODE"] = ""
+        res = await self.client.get("/c/rossi/api/session")
+        value = res.cookies[webchat.COOKIE_NAME]
+        self.assertEqual(value["path"], "/c/rossi/")
+        stolen = {"Cookie": f"{webchat.COOKIE_NAME}={value.value}"}
+        other = TestClient(TestServer(self.chat.build_app()))
+        await other.start_server()
+        self.addAsyncCleanup(other.close)
+        self.assertEqual((await other.get("/c/rossi/api/messages", headers=stolen)).status, 200)
+        self.assertEqual((await other.get("/c/bianchi/api/messages", headers=stolen)).status, 401)
+
+    async def test_default_address_shares_the_conversations_of_its_amministratore(self):
+        await self.client.get("/api/session")
+        await self.client.post("/api/messages", json={"text": "dalla radice"})
+        user_id, chat_id, _ = self.calls[0]
+        self.assertEqual(user_id, 1)
+        self.assertTrue(self.chat.chat(self.registry.get(1)).deliver(chat_id, "risposta", "web:1"))
+        data = await (await self.client.get("/api/messages")).json()
+        self.assertEqual([m["text"] for m in data["messages"]], ["dalla radice", "risposta"])
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, "1", f"{chat_id}.jsonl")))
+
+    async def test_changed_code_disconnects(self):
+        await self.client.get("/c/rossi/api/session")
+        self.assertEqual((await self.client.get("/c/rossi/api/messages")).status, 200)
+        self.registry.tenants[1].values["WEBCHAT_ACCESS_CODE"] = "AAAAA"
+        self.assertEqual((await self.client.get("/c/rossi/api/messages")).status, 401)
+
+    async def test_conversations_before_the_upgrade(self):
+        """Cookie già emessi e conversazioni restano validi per chi ha ereditato i dati."""
+        old_dir = tempfile.mkdtemp()
+        old = webchat.WebChat(old_dir, None)
+        cookie = old.new_cookie()
+        chat_id = old.chat_id_of(cookie)
+        old.conversation(chat_id).append("user", "di prima")
+        chat = webchat.MultiWebChat(old_dir, None, self.registry)
+        chat.adopt_legacy()  # nessun erede: non si tocca nulla
+        self.assertTrue(os.path.isfile(os.path.join(old_dir, "secret")))
+        self.registry.legacy_owner = 1
+        chat.adopt_legacy()
+        chat.adopt_legacy()
+        root = chat.resolve("/")[0]
+        self.assertEqual(root.chat_id_of(cookie), chat_id)
+        self.assertEqual(root.conversation(chat_id).messages[0]["text"], "di prima")
 
 
 if __name__ == "__main__":

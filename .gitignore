@@ -16,3 +16,4 @@ openbao/approle/
 .config.mk
 .env.bak
 .env.backup
+.sistema/

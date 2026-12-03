@@ -4,6 +4,10 @@
 !pyproject.toml
 !uv.lock
 !config.py
+!impostazioni.py
+!tenants.py
+!admin.py
+!documenti_redis.py
 !bus.py
 !channel.py
 !core.py
@@ -20,7 +24,6 @@
 !whatsapp_cloud.py
 !whatsapp_consent.py
 !dashboard.py
-!configurazione.py
 !webchat.py
 !web
 !webchat

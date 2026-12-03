@@ -1,5 +1,8 @@
 """Opt-in e opt-out su WhatsApp (WHATSAPP_OPTIN), comune a Cloud API e Baileys.
 
+Il consenso vale tra una persona e UN amministratore: `sender` qui è "<user_id>:<numero>" (consent_key
+in bot_whatsapp.py). Chi scrive STOP a uno studio può continuare a scrivere a un altro.
+
 Il bot risponde soltanto a chi gli scrive (risposte di servizio): per Meta il primo messaggio
 dell'utente apre la conversazione, mentre l'opt-in è obbligatorio solo per i messaggi inviati di
 iniziativa dell'azienda (template). Modalità:
@@ -80,6 +83,15 @@ class ConsentStore:
         self.data[sender] = entry
         self._save()
 
+    def adopt(self, user_id: int) -> None:
+        """Voci senza amministratore (chiave = solo il numero): diventano di `user_id`."""
+        old = [k for k in self.data if ":" not in k]
+        for k in old:
+            self.data.setdefault(f"{user_id}:{k}", self.data[k])
+            del self.data[k]
+        if old:
+            self._save()
+
     def _save(self) -> None:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".", prefix=".consent-")
@@ -99,12 +111,10 @@ class ConsentPolicy:
         self.notice = notice or DEFAULT_NOTICE
         self.request = request or DEFAULT_REQUEST
 
-    @classmethod
-    def from_env(cls, data_dir: str) -> "ConsentPolicy":
-        return cls(ConsentStore(os.path.join(data_dir, "whatsapp-consent.json")),
-                   mode=os.getenv("WHATSAPP_OPTIN", "off").strip().lower() or "off",
-                   notice=os.getenv("WHATSAPP_OPTIN_NOTICE", "").strip() or None,
-                   request=os.getenv("WHATSAPP_OPTIN_REQUEST", "").strip() or None)
+    def configure(self, mode: str, notice: str | None = None, request: str | None = None) -> None:
+        """Impostazioni dell'admin: valgono dal messaggio successivo."""
+        self.mode = mode if mode in MODES else "required"
+        self.notice, self.request = notice or DEFAULT_NOTICE, request or DEFAULT_REQUEST
 
     def stopped(self, sender: str) -> bool:
         return self.store.get(sender).get("status") == "stopped"

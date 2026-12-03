@@ -5,16 +5,18 @@ Lavora sui container di docker compose (da lanciare nella cartella del progetto 
 sottocartella). Per ogni chat i dati stanno in:
 
   db        tabella messages (channel, chat_id, testo, risposta, stato...)
-  core      /data/pi-agent/sessions/chat-<id>/          sessione Pi (*.jsonl)
+  core      /data/pi-agent/users/<user_id>/sessions/chat-<id>/   sessione Pi (*.jsonl)
                                      .../identita-portale.json      identità CedHouse
                                      .../segnalazioni-gestendo.json segnalazioni guasti
-  web       /data/webchat/<id>.jsonl                     cronologia della chat web
+  web       /data/webchat/<user_id>/<id>.jsonl           cronologia della chat web
 
-Uso:
-  scripts/sessioni.py list
-  scripts/sessioni.py show <chat_id> [--pi]          messaggi dal database (--pi: trascrizione Pi)
-  scripts/sessioni.py rm <chat_id> [--solo identita|segnalazioni|messaggi|sessione|webchat] [-y]
-  scripts/sessioni.py wipe [-y]                      svuota database e tutte le sessioni
+Ogni comando riguarda UN amministratore, indicato con il suo user_id:
+
+  scripts/sessioni.py utenti                         elenco degli amministratori con il loro user_id
+  scripts/sessioni.py list <user_id>
+  scripts/sessioni.py show <user_id> <chat_id> [--pi]          messaggi dal database (--pi: trascrizione Pi)
+  scripts/sessioni.py rm <user_id> <chat_id> [--solo identita|segnalazioni|messaggi|sessione|webchat] [-y]
+  scripts/sessioni.py wipe <user_id> [-y]            svuota messaggi e sessioni di quell'amministratore
 
 Dopo una cancellazione core e web vengono riavviati (tengono in memoria processi Pi, identità
 e cronologie): --no-restart per evitarlo.
@@ -28,8 +30,7 @@ import sys
 import tarfile
 from collections import defaultdict
 
-PI_SESSIONS = "/data/pi-agent/sessions"
-WEBCHAT_DIR = "/data/webchat"
+PI_SESSIONS = WEBCHAT_DIR = USER = ""  # dell'amministratore scelto (set_user)
 IDENTITY = "identita-portale.json"
 REPORTS = "segnalazioni-gestendo.json"
 PARTS = ("messaggi", "sessione", "identita", "segnalazioni", "webchat")
@@ -71,6 +72,12 @@ def read_tar(service: str, directory: str) -> dict[str, bytes]:
     return files
 
 
+def set_user(user_id: int):
+    global PI_SESSIONS, WEBCHAT_DIR, USER
+    USER = str(user_id)
+    PI_SESSIONS, WEBCHAT_DIR = f"/data/pi-agent/users/{USER}/sessions", f"/data/webchat/{USER}"
+
+
 # --- raccolta dati -----------------------------------------------------------
 
 def norm(chat_id: str) -> str:
@@ -84,7 +91,7 @@ def collect() -> dict[str, dict]:
     chats: dict[str, dict] = defaultdict(lambda: {"channel": "", "messaggi": 0, "ultimo": "", "pi": 0,
                                                   "identita": None, "segnalazioni": [], "webchat": 0})
     rows = sql("SELECT coalesce(json_agg(t), '[]') FROM (SELECT channel, chat_id, count(*) AS n, "
-               "max(received_at) AS ultimo FROM messages GROUP BY 1, 2) t;")
+               "max(received_at) AS ultimo FROM messages WHERE user_id = :'p1'::bigint GROUP BY 1, 2) t;", USER)
     for r in rows:
         c = chats[r["chat_id"]]
         c.update(channel=r["channel"], messaggi=r["n"], ultimo=r["ultimo"][:19].replace("T", " "))
@@ -156,7 +163,7 @@ def cmd_show(args):
 
     rows = sql("SELECT coalesce(json_agg(t ORDER BY t.id), '[]') FROM (SELECT id, msg_id, sender, sender_name, "
                "text, status, reply, error, model, tools, tokens_in, tokens_out, cost, received_at, replied_at, "
-               "delivery_error FROM messages WHERE chat_id = :'p1') t;", chat_id)
+               "delivery_error FROM messages WHERE chat_id = :'p1' AND user_id = :'p2'::bigint) t;", chat_id, USER)
     print(f"Messaggi nel database: {len(rows)}")
     for r in rows:
         who = r["sender_name"] or r["sender"] or "?"
@@ -217,11 +224,11 @@ def restart(args, services=("core", "web")):
 def cmd_rm(args):
     chat_id = norm(args.chat_id)
     parts = [args.solo] if args.solo else list(PARTS)
-    confirm(f"Eliminare {', '.join(parts)} della chat {chat_id}?", args.yes)
+    confirm(f"Eliminare {', '.join(parts)} della chat {chat_id} dell'amministratore {USER}?", args.yes)
     folder = f"{PI_SESSIONS}/chat-{chat_id}"
     if "messaggi" in parts:
-        n = sql("WITH d AS (DELETE FROM messages WHERE chat_id = :'p1' RETURNING 1) "
-                "SELECT json_build_array(count(*)) FROM d;", chat_id)[0]
+        n = sql("WITH d AS (DELETE FROM messages WHERE chat_id = :'p1' AND user_id = :'p2'::bigint RETURNING 1) "
+                "SELECT json_build_array(count(*)) FROM d;", chat_id, USER)[0]
         print(f"messaggi: {n} righe eliminate dal database")
     if "sessione" in parts:
         sh("core", f"rm -f {folder}/*.jsonl")
@@ -241,36 +248,50 @@ def cmd_rm(args):
 
 
 def cmd_wipe(args):
-    confirm("Svuotare il database e TUTTE le sessioni (Pi, identità, segnalazioni, chat web)?", args.yes)
-    sql("TRUNCATE messages RESTART IDENTITY; SELECT '[]';")
-    print("database: tabella messages svuotata")
-    sh("core", f"rm -rf {PI_SESSIONS}/* && rm -f /data/pi-agent/webchat/*.jsonl")
+    confirm(f"Eliminare messaggi e TUTTE le sessioni (Pi, identità, segnalazioni, chat web) dell'amministratore {USER}?", args.yes)
+    sql("WITH d AS (DELETE FROM messages WHERE user_id = :'p1'::bigint RETURNING 1) SELECT json_build_array(count(*)) FROM d;", USER)
+    print("database: messaggi eliminati")
+    sh("core", f"rm -rf {PI_SESSIONS}/*")
     print("core: sessioni Pi, identità e segnalazioni eliminate")
     sh("web", f"rm -f {WEBCHAT_DIR}/*.jsonl")
     print("web: cronologie della chat eliminate (il segreto dei cookie resta)")
     restart(args)
 
 
+def cmd_users(args):
+    for r in sql("SELECT coalesce(json_agg(t ORDER BY t.id), '[]') FROM (SELECT id, username, nome FROM "
+                 "interventi.amministratori) t;"):
+        print(f"{r['id']}  {r['username']}  {r['nome']}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("list", help="elenca le conversazioni").set_defaults(func=cmd_list)
+    sub.add_parser("utenti", help="elenca gli amministratori").set_defaults(func=cmd_users)
+    s = sub.add_parser("list", help="elenca le conversazioni")
+    s.add_argument("user_id", type=int)
+    s.set_defaults(func=cmd_list)
     s = sub.add_parser("show", help="mostra una conversazione")
+    s.add_argument("user_id", type=int)
     s.add_argument("chat_id")
     s.add_argument("--pi", action="store_true", help="trascrizione della sessione Pi (con strumenti)")
     s.add_argument("--full", action="store_true", help="con --pi: risultati degli strumenti per intero")
     s.set_defaults(func=cmd_show)
     s = sub.add_parser("rm", help="elimina una conversazione (o solo una parte)")
+    s.add_argument("user_id", type=int)
     s.add_argument("chat_id")
     s.add_argument("--solo", choices=PARTS)
     s.set_defaults(func=cmd_rm)
-    s = sub.add_parser("wipe", help="svuota database e tutte le sessioni")
+    s = sub.add_parser("wipe", help="svuota messaggi e sessioni di un amministratore")
+    s.add_argument("user_id", type=int)
     s.set_defaults(func=cmd_wipe)
     for s in sub.choices.values():
         if s.prog.split()[-1] in ("rm", "wipe"):
             s.add_argument("-y", "--yes", action="store_true", help="non chiedere conferma")
             s.add_argument("--no-restart", action="store_true", help="non riavviare core/web")
     args = p.parse_args()
+    if args.cmd != "utenti":
+        set_user(args.user_id)
     args.func(args)
 
 

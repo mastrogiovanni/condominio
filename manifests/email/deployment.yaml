@@ -1,5 +1,5 @@
 # Bozze di e-mail: preleva le richieste da condominio.email.draft e le salva nella cartella Bozze
-# della casella IMAP. Non invia nulla.
+# della casella IMAP di ogni amministratore (impostazioni nel database). Non invia nulla.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,18 +20,16 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         runAsNonRoot: true
-        fsGroup: 1000 # il Secret montato è leggibile dal gruppo
       containers:
         - name: email
           image: condominio-email:kind
           imagePullPolicy: Never
           env:
-            - name: EMAIL_ENABLED
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: EMAIL_ENABLED
-                  optional: true
+                  name: condominio-endpoints
+                  key: DATABASE_URL
             - name: LOG_LEVEL
               valueFrom:
                 secretKeyRef:
@@ -43,18 +41,16 @@ spec:
                 secretKeyRef:
                   name: condominio-endpoints
                   key: NATS_URL
-            - name: EMAIL_CONFIG
-              value: /run/secrets/email/email.toml
           volumeMounts:
-            - name: email-config
-              mountPath: /run/secrets/email
+            - name: sistema
+              mountPath: /data/sistema
               readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
       volumes:
-        - name: email-config
-          secret:
-            secretName: condominio-email-config
-            defaultMode: 0440
+        - name: sistema
+          hostPath:
+            path: /data-plane/condominio/sistema
+            type: DirectoryOrCreate

@@ -3,8 +3,10 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import dashboard
+from tests.comune import registry, tenant
 
 ENTRIES = [
     {"type": "session", "timestamp": "2026-10-31T10:00:00.000Z", "cwd": "/docs"},
@@ -20,6 +22,45 @@ ENTRIES = [
      "message": {"role": "assistant", "model": "m2", "stopReason": "error", "errorMessage": "404", "content": [],
                  "usage": {"input": 50, "output": 0, "cost": {"total": 0.005}}}},
 ]
+
+
+class FakeDashboard(dashboard.Dashboard):
+    """Dashboard senza database: un accesso già fatto per amministratore ("sessione-<id>")."""
+
+    def __init__(self, sessions=None, pool=None, documents=None, tenants=None):
+        super().__init__(registry(*(tenants or [tenant(1), tenant(2)])), pool, self.channels)
+        self._sessions, self._documents = sessions or {}, documents
+        self.must_change = set()
+        self.settings = {}
+
+    async def channels(self, user_id):
+        return {"user": user_id, "me": None}
+
+    def sessions_dir(self, t):
+        return self._sessions.get(t.id, "/nonesiste")
+
+    def documents(self, t):
+        return self._documents if t.id == 1 else None
+
+    async def account(self, request):
+        user_id = int((request.cookies.get("gi_sessione") or "x-0").rpartition("-")[2])
+        return {"id": user_id, "cambia_password": user_id in self.must_change} if user_id else None
+
+    async def load_settings(self, user_id):
+        from impostazioni import UTENTE
+        return UTENTE.load(self.settings.get(user_id, {}))
+
+    async def save_settings(self, user_id, values):
+        self.settings[user_id] = values
+
+
+async def client_for(test, dash, user_id=1):
+    from aiohttp.test_utils import TestClient, TestServer
+    client = TestClient(TestServer(dashboard.build_app(dash)),
+                        cookies={"gi_sessione": f"sessione-{user_id}"} if user_id else None)
+    await client.start_server()
+    test.addAsyncCleanup(client.close)
+    return client
 
 
 class SessionsTest(unittest.TestCase):
@@ -173,10 +214,7 @@ class PeopleTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(dashboard.chat_conversations(self.dir, bad), bad)
 
     async def test_http(self):
-        from aiohttp.test_utils import TestClient, TestServer
-        client = TestClient(TestServer(dashboard.build_app(lambda: {}, self.dir)))
-        await client.start_server()
-        self.addAsyncCleanup(client.close)
+        client = await client_for(self, FakeDashboard({1: self.dir}))
         self.assertEqual((await client.get("/condomini")).status, 200)
         people = await (await client.get("/api/people")).json()
         self.assertEqual(len(people), 3)
@@ -184,9 +222,7 @@ class PeopleTest(unittest.IsolatedAsyncioTestCase):
         r = await client.get("/api/chats/chat-wa-39333/conversation")
         self.assertEqual((await r.json())["conversazioni"][0]["messages"][1]["text"], "**Ok**")
         self.assertEqual((await client.get("/api/chats/chat-assente/conversation")).status, 404)
-        empty = TestClient(TestServer(dashboard.build_app(lambda: {})))
-        await empty.start_server()
-        self.addAsyncCleanup(empty.close)
+        empty = await client_for(self, FakeDashboard())
         self.assertEqual(await (await empty.get("/api/people")).json(), [])
 
 
@@ -194,12 +230,12 @@ class FakePool:
     def __init__(self):
         self.calls = []
 
-    def exclusive(self, chat_id):
+    def exclusive(self, user_id, chat_id):
         pool = self
 
         class Ctx:
             async def __aenter__(self):
-                pool.calls.append(chat_id)
+                pool.calls.append((user_id, chat_id))
 
             async def __aexit__(self, *exc):
                 return False
@@ -240,11 +276,7 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(dashboard.clear_identity(self.dir, chat), chat)
 
     async def _client(self, pool):
-        from aiohttp.test_utils import TestClient, TestServer
-        client = TestClient(TestServer(dashboard.build_app(lambda: {}, self.dir, pool)))
-        await client.start_server()
-        self.addAsyncCleanup(client.close)
-        return client
+        return await client_for(self, FakeDashboard({1: self.dir}, pool))
 
     async def test_http_stops_pi_then_deletes(self):
         pool = FakePool()
@@ -253,7 +285,7 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((r.status, await r.json()), (200, {"removed": True}))
         r = await client.delete("/api/chats/chat-web-abc/messages")
         self.assertEqual((r.status, await r.json()), (200, {"removed_files": 2}))
-        self.assertEqual(pool.calls, ["web-abc", "web-abc"])  # Pi della chat fermato prima di ogni cancellazione
+        self.assertEqual(pool.calls, [(1, "web-abc"), (1, "web-abc")])  # Pi della chat fermato prima di ogni cancellazione
         r = await client.delete("/api/chats/chat-assente/messages")
         self.assertEqual(r.status, 404)
 
@@ -272,32 +304,109 @@ class ClearTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["can_clear"])
         conv = await (await client.get("/api/conversations/chat-web-abc/a.jsonl")).json()
         self.assertEqual(conv["messages"][0]["text"], "Quanto devo pagare?")
-        for page in ("/", "/whatsapp", "/sessioni", "/conversazioni", "/admin.css", "/admin.js"):
+        for page in ("/", "/configurazione", "/sessioni", "/conversazioni", "/admin.css", "/admin.js"):
             self.assertEqual((await client.get(page)).status, 200, page)
-        for missing in ("/api/messages", "/home.html", "/dashboard.py", "/admin.html"):
+        for missing in ("/api/messages", "/home.html", "/dashboard.py", "/admin.html", "/whatsapp"):
             self.assertEqual((await client.get(missing)).status, 404, missing)
         self.assertIn("text/css", (await client.get("/admin.css")).headers["Content-Type"])
+
+
+class IsolationTest(unittest.IsolatedAsyncioTestCase):
+    """Ogni richiesta vale per l'amministratore della sessione."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dirs = {n: os.path.join(self.tmp.name, str(n)) for n in (1, 2)}
+        for n, d in self.dirs.items():
+            os.makedirs(os.path.join(d, f"chat-web-{n}"))
+            with open(os.path.join(d, f"chat-web-{n}", "a.jsonl"), "w") as f:
+                f.write(json.dumps(CHAT[1]) + "\n")
+        self.pool = FakePool()
+        self.dash = FakeDashboard(self.dirs, self.pool)
+
+    async def test_sees_only_own_data(self):
+        for me, other in ((1, 2), (2, 1)):
+            c = await client_for(self, self.dash, me)
+            self.assertEqual([s["chat"] for s in await (await c.get("/api/sessions")).json()], [f"chat-web-{me}"])
+            self.assertEqual((await c.get("/api/status")).status, 200)
+            self.assertEqual((await (await c.get("/api/status")).json())["user"], me)
+            for path in (f"/api/sessions/chat-web-{other}/a.jsonl", f"/api/conversations/chat-web-{other}/a.jsonl",
+                         f"/api/chats/chat-web-{other}/conversation", f"/api/sessions/..%2f{other}%2fchat-web-{other}/a.jsonl"):
+                self.assertEqual((await c.get(path)).status, 404, path)
+            self.assertEqual((await c.delete(f"/api/chats/chat-web-{other}/messages")).status, 404)
+        self.assertEqual(self.pool.calls, [])
+
+    async def test_login_required(self):
+        c = await client_for(self, self.dash, 0)
+        for path in ("/api/status", "/api/sessions", "/api/people", "/api/documents", "/api/config", "/api/schema"):
+            self.assertEqual((await c.get(path)).status, 401, path)
+        for path in ("/", "/sessioni", "/configurazione", "/configurazione.js"):
+            r = await c.get(path, allow_redirects=False)
+            self.assertEqual((r.status, r.headers["Location"]), (302, "login"), path)
+        for path in ("/api/save", "/api/check", "/api/test/email", "/api/password"):
+            self.assertEqual((await c.post(path, json={})).status, 401, path)
+        self.assertEqual((await c.get("/login")).status, 200)
+
+    async def test_disabled_account_is_out(self):
+        c = await client_for(self, self.dash, 1)
+        self.dash.registry.tenants[1].attivo = False
+        self.dash.registry.refresh = mock.AsyncMock()
+        self.assertEqual((await c.get("/api/sessions")).status, 401)
+
+    async def test_provisional_password_must_be_changed_first(self):
+        self.dash.must_change = {1}
+        c = await client_for(self, self.dash, 1)
+        self.assertEqual((await c.get("/api/sessions")).status, 401)
+        r = await c.get("/", allow_redirects=False)
+        self.assertEqual(r.headers["Location"], "login?cambia=1")
+        self.assertEqual((await c.post("/api/password", json={"vecchia": "x", "nuova": "corta"})).status, 400)
+
+    async def test_settings(self):
+        c1, c2 = await client_for(self, self.dash, 1), await client_for(self, self.dash, 2)
+        values = {"EMAIL_ENABLED": "true", "email.host": "imap.a.it", "email.username": "a@a.it",
+                  "email.password": "segretissima", "PI_MODEL": "x", "OPENROUTER_API_KEY": "y"}
+        r = await c1.post("/api/save", json={"values": values})
+        self.assertTrue((await r.json())["ok"])
+        self.assertEqual(self.dash.settings[1]["email.password"], "segretissima")
+        self.assertNotIn("PI_MODEL", self.dash.settings[1])  # le impostazioni dell'admin non si toccano da qui
+        data = await (await c1.get("/api/config")).json()
+        self.assertIn("email.password", data["secrets_set"])
+        self.assertNotIn("segretissima", json.dumps(data))
+        self.assertEqual((await (await c2.get("/api/config")).json())["values"]["email.username"], "")
+        self.assertNotIn(2, self.dash.settings)
+        keys = {f["key"] for s in (await (await c1.get("/api/schema")).json())["sections"] for f in s.get("fields", [])}
+        self.assertFalse(keys & {"PI_MODEL", "OPENROUTER_API_KEY", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "LOG_LEVEL"})
+
+    async def test_star_needs_a_reserved_whatsapp_number(self):
+        c = await client_for(self, self.dash, 1)
+        body = {"values": {"WHATSAPP_ENABLED": "true", "WHATSAPP_ALLOWED_SENDERS": "*"}}
+        r = await c.post("/api/save", json=body)
+        self.assertEqual(r.status, 422)
+        self.assertIn("WHATSAPP_ALLOWED_SENDERS", (await r.json())["errors"])
+        self.dash.registry.tenants[1].phone_number_id = "777777"
+        self.assertEqual((await c.post("/api/save", json=body)).status, 200)
 
 
 class ExclusiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_stops_process_and_holds_lock(self):
         import asyncio
         from pi_harness import SessionPool
-        pool = SessionPool()
-        session = pool.get("42")
+        pool = SessionPool(registry(tenant(1)))
+        session = pool.get(1, "42")
         session.process = await asyncio.create_subprocess_exec("sleep", "30")
-        async with pool.exclusive("42"):
+        async with pool.exclusive(1, "42"):
             self.assertFalse(session.alive)
             self.assertTrue(session.lock.locked())  # nessun nuovo messaggio può riavviare Pi
         self.assertFalse(session.lock.locked())
 
     async def test_timeout_while_busy(self):
         from pi_harness import SessionPool
-        pool = SessionPool()
-        session = pool.get("7")
+        pool = SessionPool(registry(tenant(1)))
+        session = pool.get(1, "7")
         await session.lock.acquire()  # risposta in corso
         with self.assertRaises(TimeoutError):
-            async with pool.exclusive("7", timeout=0.05):
+            async with pool.exclusive(1, "7", timeout=0.05):
                 pass
         session.lock.release()
 
@@ -375,11 +484,7 @@ class DocumentsTest(unittest.IsolatedAsyncioTestCase):
         self.archive = dashboard.DocumentArchive(self.redis, self.dir)
 
     async def _client(self, documents):
-        from aiohttp.test_utils import TestClient, TestServer
-        client = TestClient(TestServer(dashboard.build_app(lambda: {}, None, None, documents)))
-        await client.start_server()
-        self.addAsyncCleanup(client.close)
-        return client
+        return await client_for(self, FakeDashboard(documents=documents))
 
     async def test_list_and_detail(self):
         client = await self._client(self.archive)

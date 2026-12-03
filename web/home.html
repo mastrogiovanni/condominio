@@ -35,7 +35,7 @@
   <main class="content">
     <div class="page">
       <h1 class="page-title">Benvenuto</h1>
-      <p class="page-sub">Pannello di amministrazione dell'assistente virtuale del condominio.</p>
+      <p class="page-sub">La tua dashboard: conversazioni, documenti e impostazioni del tuo assistente.</p>
 
       <div class="cards" id="cards" aria-live="polite"></div>
 
@@ -52,8 +52,8 @@
 
       <h2>Le sezioni</h2>
       <div class="sections">
-        <a class="sec" href="whatsapp"><b>WhatsApp</b>
-          <p>Collegamento del numero WhatsApp: mostra il QR code da inquadrare con il telefono, oppure il numero già collegato.</p></a>
+        <a class="sec" href="configurazione"><b>Impostazioni</b>
+          <p>Canali, numeri a cui rispondere, contatti, casella e-mail e collegamenti a CedHouse e Gestendo.</p></a>
         <a class="sec" href="conversazioni"><b>Conversazioni</b>
           <p>Le chat come le vede il condomino: solo i messaggi scambiati tra condomino e bot, senza dettagli tecnici.</p></a>
         <a class="sec" href="condomini"><b>Per condomino</b>
@@ -76,8 +76,8 @@
           <li><b>Ripartire da zero con una chat</b>: <b>Cancella messaggi</b> nello stesso pannello elimina la
             trascrizione e il bot ne perde il contesto. Conviene cancellare prima l'identità: senza messaggi la chat
             non compare più nell'elenco.</li>
-          <li><b>WhatsApp non risponde</b>: controlla in <a href="whatsapp">WhatsApp</a> che il numero sia collegato
-            e che ci siano numeri autorizzati.</li>
+          <li><b>WhatsApp non risponde a un condomino</b>: controlla in <a href="configurazione#whatsapp">Impostazioni</a>
+            che sia attivo e che il suo numero sia tra quelli a cui rispondere.</li>
           <li><b>Una risposta è sbagliata</b>: in <a href="sessioni">Dettaglio sessioni</a> si vede quali documenti o
             dati del portale ha letto il bot per rispondere.</li>
           <li><b>Il bot ha letto male un documento</b>: in <a href="documenti">Documenti</a> confronta l'originale con la
@@ -87,14 +87,8 @@
 
       <h2>Configurazione e accesso</h2>
       <div class="prose">
-        <p>Impostazioni e segreti (token, chiavi, credenziali del portale, numeri autorizzati) stanno nel file
-          <code>.env</code> del computer del condominio, per esempio
-          <code>WHATSAPP_ALLOWED_SENDERS=…</code>; dopo una modifica
-          <code>docker compose up -d whatsapp</code>. L'elenco completo è in <code>docs/SICUREZZA.md</code>.</p>
-        <div class="tip">Questo pannello non è su internet: si apre solo da questo computer su
-          <code>http://127.0.0.1:8088/</code>. Da un altro computer serve un tunnel SSH:
-          <code>ssh -N -L 8088:127.0.0.1:8088 utente@server</code>, poi si apre lo stesso indirizzo.
-          L'unica pagina pubblica è la chat web dei condomini.</div>
+        <p>Vedi solo le tue conversazioni e i tuoi dati. Le modifiche in <a href="configurazione">Impostazioni</a> valgono
+          appena salvate. Modello AI, collegamento a WhatsApp e limiti li decide chi amministra il sistema.</p>
       </div>
     </div>
   </main>
@@ -134,7 +128,7 @@ async function loop() {
     window.adminStatus(s);
     document.getElementById('cards').replaceChildren(
       card('Telegram', s.telegram.state, s.telegram.username && '@' + s.telegram.username),
-      card('WhatsApp', s.state, s.state === 'open' ? s.me : s.state === 'qr' ? 'Inquadra il QR nella pagina WhatsApp' : ''),
+      card('WhatsApp', s.state, s.state === 'open' ? s.me : ''),
       card('Chat web', s.web && s.web.state),
       card('Database', s.database ? 'open' : 'error', s.database ? 'Messaggi registrati' : 'I messaggi non vengono salvati'),
     );

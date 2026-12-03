@@ -1,17 +1,20 @@
-# Servizi: nats (coda), db, redis (archivio dei documenti scaricati), core (Pi), un container
-# per bot (telegram, whatsapp, web), interventi (gestione interventi degli AC), traefik.
-# Facoltativo, con il profilo "email": email (bozze su IMAP; serve il file email.toml).
+# Servizi: nats (coda), db, redis (archivio dei documenti scaricati), admin (interfaccia dell'admin),
+# core (Pi e dashboard degli amministratori), un container per bot (telegram, whatsapp, web), email
+# (bozze IMAP), interventi (gestione interventi), traefik.
 #
-# Configurazione e segreti in .env (vedi .env.example): ogni servizio riceve solo le variabili
-# che gli servono.
+# .env contiene le impostazioni dell'admin: si cambiano dalla sua interfaccia (o a mano). Il servizio admin ne
+# pubblica una copia nel volume "sistema", che gli altri leggono. Le impostazioni di ogni amministratore sono
+# nel database.
+#   admin            http://127.0.0.1:${ADMIN_PORT:-8086}/      database, modello AI, WhatsApp, amministratori, log
+#   amministratori   http://127.0.0.1:${DASHBOARD_PORT:-8088}/  ognuno con il suo login
 #
-# Traefik pubblica su internet SOLO la chat web dei condomini: https://${PUBLIC_HOST}/ (PWA,
-# certificato Let's Encrypt), il webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook e le due
-# dashboard della gestione interventi in https://${PUBLIC_HOST}/interventi/admin/ e
-# /interventi/amministratore/. L'interfaccia di amministrazione resta su http://127.0.0.1:${DASHBOARD_PORT:-8088}/
-# (solo da questo computer; da un altro: tunnel SSH, vedi README).
-# Il router deve inoltrare le porte 80 e 443 a questo computer. Prima del primo avvio impostare in
-# .env PUBLIC_HOST e ACME_EMAIL.
+# Traefik pubblica su internet SOLO le chat web dei condomini: https://${PUBLIC_HOST}/ e
+# https://${PUBLIC_HOST}/c/<amministratore>/, il webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook e
+# le due dashboard della gestione interventi in https://${PUBLIC_HOST}/interventi/admin/ e
+# /interventi/amministratore/. L'interfaccia dell'admin e la dashboard degli amministratori restano su
+# questo computer (da un altro: tunnel SSH, vedi README); per pubblicare la dashboard degli
+# amministratori c'è compose.dashboard-pubblica.yaml.
+# Il router deve inoltrare le porte 80 e 443 a questo computer.
 
 services:
   db:
@@ -28,7 +31,7 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
-    # Nessuna porta pubblicata: il database è raggiungibile solo dal core
+    # Nessuna porta pubblicata: il database è raggiungibile solo dai servizi qui sotto
 
   # Archivio dei documenti scaricati dal portale (mcp/src/cedhouse_mcp/documents.py): dati in
   # Redis con persistenza AOF, file nel volume documenti-scaricati del core. Rete interna
@@ -66,7 +69,7 @@ services:
     # Nessuna porta pubblicata: la coda è raggiungibile solo dai servizi qui sotto
 
   # Core: preleva i messaggi dalla coda, avvia Pi (harness) e mette in coda le risposte.
-  # Ospita anche l'interfaccia di amministrazione (legge il database e le sessioni Pi).
+  # Ospita anche la dashboard degli amministratori (legge il database e le sessioni Pi).
   core:
     build:
       context: .
@@ -74,14 +77,18 @@ services:
     restart: unless-stopped
     init: true # raccoglie i processi figli (Pi, server MCP)
     stop_grace_period: 20s
-    env_file: .env # chiavi del provider LLM, CedHouse, limiti...
     environment:
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
       REDIS_URL: redis://redis:6379/0
       CONDOMINIO_DOCUMENTS_DIR: /data/documenti-scaricati
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      DASHBOARD_TRUST_PROXY: ${DASHBOARD_TRUST_PROXY:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO} # solo fino alla lettura delle impostazioni dell'admin
       DASHBOARD_PORT: "8080" # porta interna: quella esterna è sotto, in "ports"
     depends_on:
+      admin:
+        condition: service_healthy
       db:
         condition: service_healthy
       nats:
@@ -92,35 +99,73 @@ services:
       - default
       - documenti
     ports:
-      # Solo su questo computer: la pagina mostra il QR e le conversazioni dei condomini, e permette
-      # di cancellarne identità e messaggi. Non cambiare il binding 127.0.0.1.
+      # Dashboard degli amministratori: in HTTP, quindi solo su questo computer. Per renderla raggiungibile
+      # usare HTTPS (compose.dashboard-pubblica.yaml), non cambiare il binding 127.0.0.1.
       - "127.0.0.1:${DASHBOARD_PORT:-8088}:8080"
     volumes:
-      - ./documenti:/app/documenti:ro
+      - ./documenti:/app/documenti:ro # documenti/<nome utente>/
+      - sistema:/data/sistema:ro
       - pi-agent:/data/pi-agent
       - documenti-scaricati:/data/documenti-scaricati # <uuid>.pdf, <uuid>.md...
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Nessuna etichetta Traefik: l'interfaccia di amministrazione non è pubblicata su internet
 
-  # I bot ricevono solo le variabili del proprio canale: niente chiavi LLM né credenziali CedHouse.
+  # Interfaccia dell'admin: si apre anche se il database non risponde (per correggerne il collegamento).
+  # Non cambiare il binding 127.0.0.1: accetta comunque solo richieste da questo computer.
+  admin:
+    build:
+      context: .
+      target: admin
+    restart: unless-stopped
+    user: "${CONDOMINIO_UID:-1000}:1000" # chi possiede .env (lo imposta ./start.sh); gruppo "node"
+    environment:
+      ENV_FILE: /config/.env
+      HOME: /tmp
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
+      NATS_URL: nats://nats:4222
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      - db
+      - nats
+    ports:
+      - "127.0.0.1:${ADMIN_PORT:-8086}:8086"
+    volumes:
+      - sistema:/data/sistema
+      # La cartella del progetto: vi scrive solo .env e .env.bak. Serve la cartella, non il solo file, perché
+      # .env si sostituisce intero (così anche le modifiche a mano si vedono subito)
+      - ./:/config
+    healthcheck:
+      test: ["CMD", "test", "-f", "/data/sistema/sistema.json"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # I bot leggono dal database le impostazioni e tengono in memoria solo quelle del proprio canale.
   telegram:
     build:
       context: .
       target: telegram
     restart: unless-stopped
     environment:
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
-      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-true}
-      BOT_API_KEY: ${BOT_API_KEY:-}
-      ALLOWED_USER_IDS: ${ALLOWED_USER_IDS:-}
-      ALLOWED_CHAT_IDS: ${ALLOWED_CHAT_IDS:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
+      admin:
+        condition: service_healthy
+      db:
+        condition: service_healthy
       nats:
         condition: service_healthy
+    volumes:
+      - sistema:/data/sistema:ro
     cap_drop:
       - ALL
     security_opt:
@@ -133,26 +178,20 @@ services:
     restart: unless-stopped
     init: true # raccoglie il ponte Node
     environment:
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
-      WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
-      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-baileys} # "cloud" = WhatsApp Business Cloud API (docs/WHATSAPP.md)
-      WHATSAPP_ALLOWED_SENDERS: ${WHATSAPP_ALLOWED_SENDERS:-}
       WHATSAPP_REPLY_DELAY_MS: ${WHATSAPP_REPLY_DELAY_MS:-1500}
-      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
-      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
-      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
-      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
-      WHATSAPP_API_VERSION: ${WHATSAPP_API_VERSION:-}
-      WHATSAPP_TYPING_INDICATOR: ${WHATSAPP_TYPING_INDICATOR:-true}
-      WHATSAPP_OPTIN: ${WHATSAPP_OPTIN:-off}
-      WHATSAPP_OPTIN_NOTICE: ${WHATSAPP_OPTIN_NOTICE:-}
-      WHATSAPP_OPTIN_REQUEST: ${WHATSAPP_OPTIN_REQUEST:-}
       WHATSAPP_WEBHOOK_PORT: "8082"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
+      admin:
+        condition: service_healthy
+      db:
+        condition: service_healthy
       nats:
         condition: service_healthy
     volumes:
+      - sistema:/data/sistema:ro
       - whatsapp-auth:/data/whatsapp-auth # sessione Baileys e registro dei consensi (opt-in/STOP)
     cap_drop:
       - ALL
@@ -162,7 +201,7 @@ services:
       # Webhook della Cloud API (solo con WHATSAPP_PROVIDER=cloud): Meta vi invia i messaggi
       # firmati con l'App Secret. Il resto dell'host resta alla chat web (priorità più alta qui).
       - "traefik.enable=true"
-      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`) && Path(`/whatsapp/webhook`)"
+      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:-localhost}`) && Path(`/whatsapp/webhook`)"
       - "traefik.http.routers.condominio-whatsapp.priority=100"
       - "traefik.http.routers.condominio-whatsapp.entrypoints=websecure"
       - "traefik.http.routers.condominio-whatsapp.tls=true"
@@ -176,16 +215,19 @@ services:
       target: web
     restart: unless-stopped
     environment:
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
-      WEBCHAT_ENABLED: ${WEBCHAT_ENABLED:-true}
-      WEBCHAT_ACCESS_CODE: ${WEBCHAT_ACCESS_CODE:-}
-      WEBCHAT_SECRET: ${WEBCHAT_SECRET:-}
       WEBCHAT_TRUST_PROXY: "true" # IP del condomino da X-Forwarded-For, scritto da Traefik
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
+      admin:
+        condition: service_healthy
+      db:
+        condition: service_healthy
       nats:
         condition: service_healthy
     volumes:
+      - sistema:/data/sistema:ro
       - webchat-data:/data/webchat
     cap_drop:
       - ALL
@@ -194,7 +236,7 @@ services:
     labels:
       - "traefik.enable=true"
       # Chat web: tutto l'host
-      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`)"
+      - "traefik.http.routers.condominio-chat.rule=Host(`${PUBLIC_HOST:-localhost}`)"
       - "traefik.http.routers.condominio-chat.entrypoints=websecure"
       - "traefik.http.routers.condominio-chat.tls=true"
       - "traefik.http.routers.condominio-chat.tls.certresolver=letsencrypt"
@@ -202,24 +244,25 @@ services:
       - "traefik.http.services.condominio-chat.loadbalancer.server.port=8081"
 
   # Bozze di e-mail: preleva le richieste da condominio.email.draft e le salva nella cartella Bozze
-  # della casella IMAP (Aruba). Non invia nulla. Credenziali in email.toml (vedi email.example.toml),
-  # montato come secret: solo questo container lo vede. Si avvia con il profilo "email"
-  # (COMPOSE_PROFILES=email in .env, oppure docker compose --profile email up -d).
+  # della casella IMAP dell'amministratore indicato (impostazioni nel database). Non invia nulla.
   email:
     build:
       context: .
       target: email
-    profiles: ["email"]
     restart: unless-stopped
     environment:
+      DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       NATS_URL: nats://nats:4222
-      EMAIL_ENABLED: ${EMAIL_ENABLED:-true}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    secrets:
-      - email_config
     depends_on:
+      admin:
+        condition: service_healthy
+      db:
+        condition: service_healthy
       nats:
         condition: service_healthy
+    volumes:
+      - sistema:/data/sistema:ro
     cap_drop:
       - ALL
     security_opt:
@@ -242,13 +285,17 @@ services:
     environment:
       DATABASE_URL: postgresql://condominio:${POSTGRES_PASSWORD:-condominio-db-locale}@db:5432/condominio
       INTERVENTI_ADMIN_PASSWORD: ${INTERVENTI_ADMIN_PASSWORD:-}
-      INTERVENTI_AC_URL: ${INTERVENTI_AC_URL:-https://${PUBLIC_HOST}/interventi/amministratore/}
+      INTERVENTI_AC_URL: ${INTERVENTI_AC_URL:-https://${PUBLIC_HOST:-localhost}/interventi/amministratore/}
       INTERVENTI_SECURE_COOKIE: ${INTERVENTI_SECURE_COOKIE:-false}
       INTERVENTI_TRUST_PROXY: "true" # IP del client da X-Forwarded-For, scritto da Traefik
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
+      admin:
+        condition: service_healthy
       db:
         condition: service_healthy
+    volumes:
+      - sistema:/data/sistema:ro
     ports:
       # Amministrazione: solo da questo computer (da un altro: tunnel SSH). Non cambiare 127.0.0.1.
       - "127.0.0.1:${INTERVENTI_ADMIN_PORT:-8092}:8090"
@@ -268,7 +315,7 @@ services:
       - "traefik.http.middlewares.interventi-admin-strip.stripprefix.prefixes=/interventi/admin"
       - "traefik.http.middlewares.interventi-ac-strip.stripprefix.prefixes=/interventi/amministratore"
       # Amministrazione (priorità più alta della chat web, che prende tutto l'host)
-      - "traefik.http.routers.interventi-admin.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`) && (Path(`/interventi/admin`) || PathPrefix(`/interventi/admin/`))"
+      - "traefik.http.routers.interventi-admin.rule=Host(`${PUBLIC_HOST:-localhost}`) && (Path(`/interventi/admin`) || PathPrefix(`/interventi/admin/`))"
       - "traefik.http.routers.interventi-admin.priority=100"
       - "traefik.http.routers.interventi-admin.entrypoints=websecure"
       - "traefik.http.routers.interventi-admin.tls=true"
@@ -277,7 +324,7 @@ services:
       - "traefik.http.routers.interventi-admin.service=interventi-admin"
       - "traefik.http.services.interventi-admin.loadbalancer.server.port=8090"
       # Dashboard degli AC
-      - "traefik.http.routers.interventi-ac.rule=Host(`${PUBLIC_HOST:?Imposta PUBLIC_HOST in .env}`) && (Path(`/interventi/amministratore`) || PathPrefix(`/interventi/amministratore/`))"
+      - "traefik.http.routers.interventi-ac.rule=Host(`${PUBLIC_HOST:-localhost}`) && (Path(`/interventi/amministratore`) || PathPrefix(`/interventi/amministratore/`))"
       - "traefik.http.routers.interventi-ac.priority=100"
       - "traefik.http.routers.interventi-ac.entrypoints=websecure"
       - "traefik.http.routers.interventi-ac.tls=true"
@@ -308,16 +355,12 @@ services:
       - --entrypoints.websecure.address=:443
       - --certificatesresolvers.letsencrypt.acme.httpchallenge=true
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
-      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Imposta ACME_EMAIL in .env}
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
     depends_on:
       - core
       - web
       - interventi
-
-secrets:
-  email_config:
-    file: ./email.toml
 
 networks:
   # Solo core e redis: l'archivio dei documenti non è raggiungibile dagli altri servizi
@@ -333,3 +376,4 @@ volumes:
   whatsapp-auth:
   webchat-data:
   traefik-certs:
+  sistema: # copia di .env per i servizi

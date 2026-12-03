@@ -12,6 +12,7 @@ import bus as busmod
 import core
 from bus import IN_PREFIX, IN_STREAM, OUT_PREFIX, OUT_STREAM, Bus, Inbound, consume
 from pi_harness import PiResult
+from tests.comune import registry, tenant
 from tests.test_pipeline import EchoChannel, FakeStore
 
 NATS_TEST_URL = os.getenv("NATS_TEST_URL")
@@ -57,8 +58,8 @@ class TestBus(unittest.IsolatedAsyncioTestCase):
         return b
 
     def make_core(self, b):
-        return core.Core(self.store, b, mock.Mock(get=lambda chat_id: self.session),
-                         mock.Mock(check=lambda _: None), mock.Mock(apply=lambda t: t))
+        return core.Core(self.store, b, mock.Mock(get=lambda user_id, chat_id: self.session),
+                         mock.Mock(check=lambda _: None), mock.Mock(apply=lambda t: t), registry(tenant(1)))
 
     async def start_core(self, b):
         stop = asyncio.Event()
@@ -78,7 +79,7 @@ class TestBus(unittest.IsolatedAsyncioTestCase):
 
     def msg(self, n=1, source="web"):
         chat = "web-" + "a" * 24
-        return Inbound(id=f"{source}:m{n}", reply_to=f"{source}:{chat}", chat_id=chat, text=f"domanda {n}")
+        return Inbound(id=f"{source}:m{n}", reply_to=f"{source}:{chat}", chat_id=chat, text=f"domanda {n}", user_id=1)
 
     async def test_duplicate_publish_is_discarded(self):
         b = await self.bus("bot")
@@ -162,8 +163,18 @@ class TestBus(unittest.IsolatedAsyncioTestCase):
     async def test_channel_status_in_kv(self):
         b = await self.bus("bot")
         await b.put_status("whatsapp", {"state": "qr", "qr": "data:...", "me": None})
-        status = await core.dashboard_status(b, self.store)
+        reg = registry(tenant(1, WHATSAPP_ENABLED="true"), tenant(2), WHATSAPP_PROVIDER="baileys")
+        status = await core.dashboard_status(b, self.store, reg, 1)
         self.assertEqual((status["state"], status["telegram"]["state"]), ("qr", "disabled"))
+        self.assertNotIn("qr", status)  # il QR lo vede solo l'admin
+        self.assertEqual((await core.dashboard_status(b, self.store, reg, 2))["state"], "disabled")
+
+    async def test_limits_of_an_existing_consumer_are_updated(self):
+        b = await self.bus("bot")
+        for limit in (2, busmod.MAX_PENDING):
+            await b.pull(OUT_STREAM, f"{OUT_PREFIX}.web", durable="bot-web", max_ack_pending=limit)
+        info = await b.js.consumer_info(OUT_STREAM, "bot-web")
+        self.assertEqual(info.config.max_ack_pending, busmod.MAX_PENDING)
 
 
 if __name__ == "__main__":

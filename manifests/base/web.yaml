@@ -1,6 +1,5 @@
 # Chat web dei condomini (PWA), pubblicata su https://<INGRESS_HOST>/condominio/ (httpproxy.yaml).
-# Senza WEBCHAT_ENABLED=true in .env resta spenta (non pronta); con WEBCHAT_ACCESS_CODE vuoto è aperta
-# a chiunque senza pagina del codice, con un codice non valido resta spenta.
+# Una chat per amministratore: /condominio/c/<nome utente>/.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,24 +26,11 @@ spec:
           image: condominio-web:kind
           imagePullPolicy: Never
           env:
-            - name: WEBCHAT_ENABLED
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: condominio-env
-                  key: WEBCHAT_ENABLED
-                  optional: true
-            - name: WEBCHAT_ACCESS_CODE
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WEBCHAT_ACCESS_CODE
-                  optional: true
-            - name: WEBCHAT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: condominio-env
-                  key: WEBCHAT_SECRET
-                  optional: true
+                  name: condominio-endpoints
+                  key: DATABASE_URL
             - name: LOG_LEVEL
               valueFrom:
                 secretKeyRef:
@@ -65,10 +51,13 @@ spec:
             - containerPort: 8081
           readinessProbe:
             httpGet:
-              path: /condominio/manifest.webmanifest
+              path: /healthz
               port: 8081
             periodSeconds: 10
           volumeMounts:
+            - name: sistema
+              mountPath: /data/sistema
+              readOnly: true
             - name: webchat-data
               mountPath: /data/webchat
           securityContext:
@@ -76,6 +65,10 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: sistema
+          hostPath:
+            path: /data-plane/condominio/sistema
+            type: DirectoryOrCreate
         - name: webchat-data
           hostPath:
             path: /data-plane/condominio/webchat

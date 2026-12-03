@@ -32,7 +32,7 @@ stampa_accesso() {
   echo
   echo "Chat pubblica:   ${url:-(indirizzo non disponibile: demo/demo.sh logs tunnel)}"
   echo "Accesso:         libero, senza codice (la chat è aperta a chiunque abbia l'indirizzo)"
-  echo "Amministrazione: http://127.0.0.1:${porta:-8098}/ (solo da questo computer)"
+  echo "Dashboard:       http://127.0.0.1:${porta:-8098}/ (solo da questo computer; utente demo, password condominio-demo o DEMO_PASSWORD)"
 }
 
 case "${1:-}" in

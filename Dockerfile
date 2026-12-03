@@ -4,7 +4,7 @@
 #   telegram   bot Python
 #   web        chat web (PWA) Python
 #   email      bozze di e-mail su IMAP (Aruba) + comando draft_email.py
-#   setup      configurazione guidata (scrive .env): compose.setup.yaml, avviata da ./start.sh
+#   admin      interfaccia dell'admin: impostazioni generali e amministratori
 #   interventi gestione interventi per gli amministratori di condominio (due dashboard, due porte)
 # Tutte partono dalla stessa base (Node + Python con uv): i livelli comuni sono condivisi.
 
@@ -25,11 +25,18 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --python 3.12
 # Codice comune a tutti i servizi
-COPY config.py bus.py security.py ./
+COPY config.py impostazioni.py tenants.py bus.py security.py ./
+# Account degli amministratori e password, comuni a tutti (interventi/accounts.py)
+COPY interventi/__init__.py interventi/accounts.py interventi/auth.py interventi/
+# Copia delle impostazioni dell'admin (.env): volume condiviso, la scrive solo il servizio admin. 770: l'admin
+# gira con l'utente di chi possiede .env e il gruppo "node" (compose.yaml)
+ENV SYSTEM_DIR=/data/sistema \
+    ENV_FILE=/data/sistema/.env
+RUN mkdir -p /data/sistema && chown -R node:node /data && chmod 770 /data/sistema
 
-# --- Server MCP (comuni a core e setup) -----------------------------------------
+# --- Server MCP (per il core) -----------------------------------------
 # Server MCP del portale CedHouse e di Gestendo: Pi li avvia (harness/cedhouse.ts, harness/gestendo.ts)
-# come /app/mcp/.venv/bin/cedhouse-mcp e /app/mcp/.venv/bin/gestendo-mcp; la configurazione guidata
+# come /app/mcp/.venv/bin/cedhouse-mcp e /app/mcp/.venv/bin/gestendo-mcp; la dashboard
 # usa i loro client per provare le credenziali
 FROM base AS mcp
 COPY mcp/pyproject.toml mcp/uv.lock mcp/README.md mcp/
@@ -42,13 +49,14 @@ FROM mcp AS core
 # Stessa versione di Pi con cui l'harness è stato provato
 ARG PI_VERSION=1.8.0
 RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
-COPY core.py pi_harness.py store.py dashboard.py draft_email.py ./
+COPY core.py pi_harness.py documenti_redis.py store.py dashboard.py draft_email.py ./
 COPY web web
 COPY harness harness
 # Punti di montaggio: i volumi nominati ereditano il proprietario da qui
 RUN mkdir -p documenti /data/pi-agent /data/documenti-scaricati && chown -R node:node /data
 ENV PI_CODING_AGENT_DIR=/data/pi-agent \
     DASHBOARD_PORT=8080 \
+    MCP_PYTHON=/app/mcp/.venv/bin/python \
     CEDHOUSE_MCP_COMMAND=/app/mcp/.venv/bin/cedhouse-mcp \
     GESTENDO_MCP_COMMAND=/app/mcp/.venv/bin/gestendo-mcp
 USER node
@@ -87,23 +95,21 @@ CMD ["/app/.venv/bin/python", "bot_web.py"]
 
 # --- Bozze e-mail (IMAP) -------------------------------------------------------
 FROM base AS email
-COPY channel.py mail_drafts.py bot_email.py draft_email.py ./
-ENV EMAIL_CONFIG=/run/secrets/email_config
+COPY mail_drafts.py bot_email.py draft_email.py ./
 USER node
 CMD ["/app/.venv/bin/python", "bot_email.py"]
 
-# --- Configurazione guidata ----------------------------------------------------
-# Scrive .env ed email.toml nella cartella del progetto montata in /config (compose.setup.yaml)
-FROM mcp AS setup
-COPY configurazione.py ./
-COPY web/configurazione.html web/configurazione.css web/configurazione.js web/
-ENV MCP_PYTHON=/app/mcp/.venv/bin/python \
-    CONFIG_DIR=/config \
-    SETUP_PORT=8080 \
-    SETUP_BIND=0.0.0.0
+# --- Admin ---------------------------------------------------------------------
+# Interfaccia dell'admin (8086): impostazioni generali, amministratori, numeri, collegamento al database
+FROM base AS admin
+COPY admin.py ./
+COPY web/amministrazione.html web/amministrazione.js web/configurazione.css web/configurazione.js \
+     web/admin_login.html web/login.js web/admin.css web/
+ENV ADMIN_PORT=8086 \
+    ADMIN_BIND=0.0.0.0
 USER node
-EXPOSE 8080
-CMD ["/app/.venv/bin/python", "configurazione.py"]
+EXPOSE 8086
+CMD ["/app/.venv/bin/python", "admin.py"]
 
 # --- Gestione interventi -------------------------------------------------------
 # Versione minimale di Gestendo: dashboard di amministrazione (8090) e degli AC (8091), dati nello

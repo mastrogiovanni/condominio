@@ -9,34 +9,11 @@ from datetime import date, datetime, timedelta
 
 import asyncpg
 
-from . import ricorrenze, workflow
+from . import accounts, ricorrenze, workflow
 
 log = logging.getLogger("interventi.db")
 
-SCHEMA = """
-CREATE SCHEMA IF NOT EXISTS interventi;
-
-CREATE TABLE IF NOT EXISTS interventi.amministratori (
-    id              BIGSERIAL PRIMARY KEY,
-    nome            TEXT NOT NULL,
-    studio          TEXT NOT NULL DEFAULT '',
-    email           TEXT NOT NULL DEFAULT '',
-    telefono        TEXT NOT NULL DEFAULT '',
-    username        TEXT NOT NULL UNIQUE,
-    password_hash   TEXT NOT NULL,
-    cambia_password BOOLEAN NOT NULL DEFAULT true,
-    attivo          BOOLEAN NOT NULL DEFAULT true,
-    creato          TIMESTAMPTZ NOT NULL DEFAULT now(),
-    ultimo_accesso  TIMESTAMPTZ
-);
-
-CREATE TABLE IF NOT EXISTS interventi.sessioni (
-    token_hash TEXT PRIMARY KEY,
-    ruolo      TEXT NOT NULL CHECK (ruolo IN ('ac', 'admin')),
-    ac_id      BIGINT REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
-    scade      TIMESTAMPTZ NOT NULL
-);
-
+SCHEMA = accounts.SCHEMA + """
 CREATE TABLE IF NOT EXISTS interventi.condomini (
     id          BIGSERIAL PRIMARY KEY,
     ac_id       BIGINT NOT NULL REFERENCES interventi.amministratori(id) ON DELETE CASCADE,

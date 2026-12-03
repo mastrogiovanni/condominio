@@ -1,12 +1,12 @@
 """Crea una bozza di e-mail mettendo in coda la richiesta per il servizio e-mail (bot_email.py).
 
 Esempi:
-    uv run draft_email.py --to mario.rossi@example.com --subject "Assemblea" --body "Gentile..."
-    echo "Testo della mail" | uv run draft_email.py --to a@example.com --subject "Prova"
-    uv run draft_email.py --to a@example.com --subject "Avviso" --body-file avviso.txt --wait 30
+    uv run draft_email.py --user-id 1 --to mario.rossi@example.com --subject "Assemblea" --body "Gentile..."
+    echo "Testo della mail" | uv run draft_email.py --user-id 1 --to a@example.com --subject "Prova"
+    uv run draft_email.py --user-id 1 --to a@example.com --subject "Avviso" --body-file avviso.txt --wait 30
 
 Con Docker (NATS non ha porte pubblicate, quindi si lancia dentro il container del servizio):
-    docker compose exec email /app/.venv/bin/python draft_email.py --to ... --subject ... --body ...
+    docker compose exec email /app/.venv/bin/python draft_email.py --user-id 1 --to ... --subject ... --body ...
 
 Il comando termina quando JetStream ha salvato la richiesta. Con --wait attende anche l'esito del
 salvataggio sul server IMAP (serve che il servizio e-mail sia acceso).
@@ -35,6 +35,8 @@ def parse_args(argv=None):
     body.add_argument("--body-file", metavar="FILE", help="file con il testo della mail (- = stdin)")
     p.add_argument("--html-file", metavar="FILE", help="versione HTML facoltativa")
     p.add_argument("--id", help="id della richiesta (stesso id = nessun doppione); default casuale")
+    p.add_argument("--user-id", type=int, required=True, metavar="ID",
+                   help="amministratore nella cui casella salvare la bozza")
     p.add_argument("--nats-url", default=NATS_URL, help=f"default {redact_url(NATS_URL)} (variabile NATS_URL)")
     p.add_argument("--wait", type=float, default=0, metavar="SECONDI",
                    help="attende l'esito del salvataggio sul server IMAP")
@@ -63,6 +65,7 @@ def build_draft(args) -> EmailDraft:
         body = ""
     return EmailDraft(
         id=args.id or new_id(),
+        user_id=args.user_id,
         subject=args.subject,
         body=body,
         to=_addresses(args.to),

@@ -1,6 +1,6 @@
 # WhatsApp Business (Cloud API di Meta)
 
-Il canale WhatsApp può usare la **WhatsApp Business Platform** ufficiale (`WHATSAPP_PROVIDER=cloud`)
+Il canale WhatsApp può usare la **WhatsApp Business Platform** ufficiale 
 al posto del client non ufficiale Baileys (`baileys`, default storico, a rischio sospensione).
 
 Il bot invia **solo risposte di servizio**: scrive sempre in risposta a un messaggio del condomino,
@@ -12,6 +12,21 @@ rifiuta (errore `131047`) e la risposta viene scartata con l'errore nella ricevu
 Meta ──POST firmato──► https://PUBLIC_HOST/whatsapp/webhook ──► Traefik ──► whatsapp:8082 ──► coda ──► core
 core ──► coda ──► whatsapp ──POST /<versione>/<PHONE_NUMBER_ID>/messages──► graph.facebook.com
 ```
+
+> I valori indicati qui come `WHATSAPP_…` si inseriscono nell'**interfaccia dell'admin** (Canali → WhatsApp), che li salva in
+> `.env`. L'amministratore decide solo se attivare WhatsApp e i "Numeri a cui rispondere".
+
+## Numero comune o riservato
+
+Il **Phone Number ID** indica il numero *a cui* i condomini scrivono, non quello di chi scrive. Con un solo account
+Meta (stesso token e App Secret) si possono avere più numeri:
+
+- **comune** (Canali → WhatsApp): lo usano tutti gli amministratori che non ne hanno uno proprio. Di chi è il
+  messaggio lo dice il numero del condomino;
+- **riservato** (Amministratori → Gestisci): tutto ciò che arriva è di quell'amministratore, che può anche rispondere
+  a chiunque (`*`). Va aggiunto allo stesso account WhatsApp Business.
+
+Si risponde sempre dal numero a cui il condomino ha scritto. Con il collegamento QR c'è una sola linea, comune.
 
 ## 1. Configurazione sul portale Meta
 
@@ -49,7 +64,7 @@ WhatsApp (o da cui si elimina prima l'account WhatsApp), in grado di ricevere SM
 Se i messaggi non arrivano pur con il webhook verificato, iscrivi l'app all'account WhatsApp Business:
 `curl -X POST -H "Authorization: Bearer $WHATSAPP_ACCESS_TOKEN" https://graph.facebook.com/v24.0/<WABA_ID>/subscribed_apps`.
 
-## 2. Variabili (`.env`)
+## 2. Impostazioni
 
 | Variabile | Default | Descrizione |
 |---|---|---|
@@ -58,14 +73,13 @@ Se i messaggi non arrivano pur con il webhook verificato, iscrivi l'app all'acco
 | `WHATSAPP_PHONE_NUMBER_ID` | — | Phone number ID (punto 2) |
 | `WHATSAPP_APP_SECRET` | — | App Secret (punto 4) |
 | `WHATSAPP_VERIFY_TOKEN` | — | Stringa scelta da te, uguale a quella del portale (punto 5) |
-| `WHATSAPP_ALLOWED_SENDERS` | vuoto = **nessuno** | Numeri autorizzati (`39333…`, senza `+`); con un numero dedicato di solito `*` |
 | `WHATSAPP_OPTIN` | `off` | `off`, `notice` o `required` (vedi sotto) |
 | `WHATSAPP_OPTIN_NOTICE` / `WHATSAPP_OPTIN_REQUEST` | testo italiano | Testi dell'informativa e della richiesta di consenso |
 | `WHATSAPP_TYPING_INDICATOR` | `true` | Spunte blu e "sta scrivendo" alla ricezione |
 | `WHATSAPP_API_VERSION` | `v24.0` | Versione della Graph API (Meta le ritira dopo circa due anni) |
 | `WHATSAPP_WEBHOOK_PORT` / `WHATSAPP_WEBHOOK_PATH` | `8082` / `/whatsapp/webhook` | Già impostati da compose e manifest |
 
-Applica con `docker compose up -d whatsapp`. Nella dashboard (<http://127.0.0.1:8088/whatsapp>)
+Le modifiche valgono appena salvate. Nell'interfaccia dell'admin (Stato e QR)
 compaiono numero e nome verificato, oppure l'errore restituito da Meta (token scaduto, ID errato…).
 Senza Docker (`./run.sh whatsapp`) il webhook ascolta su `:8082`: per le prove esponilo con un tunnel
 HTTPS (es. `cloudflared tunnel --url http://localhost:8082`) e usa quell'URL nel portale.

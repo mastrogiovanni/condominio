@@ -9,11 +9,17 @@ import unittest
 from unittest import mock
 
 import pi_harness
-from pi_harness import PiResult, PiSession
+from impostazioni import SISTEMA
+from pi_harness import Harness, PiResult, PiSession
+from tests.comune import tenant
+
+
+def harness(**values) -> Harness:
+    return Harness(tenant(1, **values), SISTEMA.load({}))
 
 
 def session_in(tmp: str) -> PiSession:
-    s = PiSession("test")
+    s = PiSession("test", harness())
     s.session_dir = tmp
     s.state_file = os.path.join(tmp, pi_harness.CONVERSATION_STATE_FILE)
     return s
@@ -90,6 +96,7 @@ class SendMessageTest(unittest.IsolatedAsyncioTestCase):
             if not self.s.alive:
                 self.commands.append(self.s.build_command())
                 self.s.process = FakeProcess()
+                self.s.started_with = self.s.harness.fingerprint()
 
         async def send(_command):
             pass
@@ -143,6 +150,16 @@ class SendMessageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.commands), 1)  # stesso processo, stessa conversazione
         self.assertNotIn("chiusure", self.s.load_state())
 
+    async def test_changed_settings_restart_pi(self):
+        transcript(self.tmp.name, "a.jsonl")
+        await self.ask(PiResult(text="uno"))
+        await self.ask(PiResult(text="due"))
+        self.assertEqual(len(self.commands), 1)
+        self.s.harness = harness(CONTATTI="nuovi")
+        await self.ask(PiResult(text="tre"))
+        self.assertEqual(len(self.commands), 2)
+        self.assertIn("--continue", self.commands[1])  # la conversazione prosegue
+
     async def test_error_before_first_answer_keeps_the_new_conversation(self):
         transcript(self.tmp.name, "a.jsonl", age=pi_harness.CLOSE_AFTER_IDLE + 60)
         await self.ask(PiResult(error="timeout"))
@@ -154,7 +171,7 @@ class SendMessageTest(unittest.IsolatedAsyncioTestCase):
 
 class ConcludingToolTest(unittest.IsolatedAsyncioTestCase):
     async def run_events(self, events):
-        s = PiSession("test")
+        s = PiSession("test", harness())
         lines = [json.dumps(e).encode() + b"\n" for e in events]
 
         class Stdout:
@@ -206,15 +223,23 @@ class SystemPromptTest(unittest.TestCase):
         # i contatti stanno all'inizio, prima della descrizione di cosa può fare l'assistente
         self.assertLess(prompt.index("prova@example.org"), prompt.index("# Cosa puoi fare"))
 
+    def test_contacts_from_the_settings_win(self):
+        with open(os.path.join(self.docs, "contatti.md"), "w", encoding="utf-8") as f:
+            f.write("dal file")
+        with open(pi_harness.render_system_prompt(self.tmp.name, self.docs, "dalle impostazioni"), encoding="utf-8") as f:
+            prompt = f.read()
+        self.assertIn("dalle impostazioni", prompt)
+        self.assertNotIn("dal file", prompt)
+
     def test_missing_contacts_do_not_leave_the_placeholder(self):
         prompt = self.render()
         self.assertIn(pi_harness.NO_CONTACTS, prompt)
         self.assertNotIn(pi_harness.CONTACTS_PLACEHOLDER, prompt)
 
     def test_command_uses_the_rendered_prompt(self):
-        cmd = PiSession("test").build_command()
+        cmd = PiSession("test", harness()).build_command()
         path = cmd[cmd.index("--system-prompt") + 1]
-        self.assertEqual(path, os.path.join(pi_harness.PI_AGENT_DIR, "system.md"))
+        self.assertEqual(path, os.path.join(pi_harness.user_dir(1), "system.md"))  # uno per amministratore
         with open(path, encoding="utf-8") as f:
             self.assertNotIn(pi_harness.CONTACTS_PLACEHOLDER, f.read())
 

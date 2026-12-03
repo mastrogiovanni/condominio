@@ -12,7 +12,9 @@ import logging
 import os
 import signal
 
-from bus import OUT_PREFIX, OUT_STREAM, Bus, Inbound, Outbound, consume, retry_delay
+from bus import MAX_PENDING, OUT_PREFIX, OUT_STREAM, Bus, Inbound, Outbound, consume, retry_delay
+from config import database_url, watch_database
+from tenants import Registry
 
 log = logging.getLogger("condominio.channel")
 
@@ -26,11 +28,17 @@ class PermanentDeliveryError(Exception):
     """Consegna impossibile (es. l'utente ha bloccato il bot): ritentare non servirebbe."""
 
 
+class NotReady(Exception):
+    """Il canale di QUESTO amministratore non può consegnare adesso (es. suo bot non raggiungibile): la
+    risposta aspetta in coda senza consumare tentativi e senza fermare quelle degli altri."""
+
+
 class Channel:
     source: str = ""
 
-    def __init__(self, bus: Bus):
+    def __init__(self, bus: Bus, registry: Registry):
         self.bus = bus
+        self.registry = registry
 
     async def deliver(self, out: Outbound) -> None:
         """Consegna la risposta all'utente; solleva un'eccezione se non ci riesce."""
@@ -89,6 +97,8 @@ class Channel:
             log.error("Risposta %s non consegnabile: %s", out.id, e)
             await self.bus.receipt(out, str(e))
             return
+        except NotReady:
+            raise
         except Exception as e:
             if attempt >= OUT_MAX_ATTEMPTS:
                 log.error("Risposta %s: %s tentativi di consegna falliti, rinuncio (%s)", out.id, attempt, e)
@@ -108,20 +118,6 @@ async def _publish_status(channel: Channel, stop: asyncio.Event):
             pass
 
 
-def idle(reason: str):
-    """Canale spento da configurazione: il container resta acceso senza fare nulla (con
-    restart: unless-stopped, uscire lo farebbe ripartire all'infinito)."""
-    log.info("%s: il container resta in attesa", reason)
-
-    async def wait():
-        stop = asyncio.Event()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-        await stop.wait()
-
-    asyncio.run(wait())
-
-
 async def run_channel(channel: Channel, concurrency: int = 4):
     """Avvia un bot: ricezione, consegna delle risposte, eventi e stato, fino a SIGINT/SIGTERM."""
     stop = asyncio.Event()
@@ -130,15 +126,17 @@ async def run_channel(channel: Channel, concurrency: int = 4):
         loop.add_signal_handler(sig, stop.set)
 
     bus = channel.bus
+    await channel.registry.connect(database_url())
     await bus.connect()
     await bus.subscribe_events(channel.source, channel.on_event)
     sub = await bus.pull(OUT_STREAM, f"{OUT_PREFIX}.{channel.source}", durable=f"bot-{channel.source}",
-                         max_ack_pending=concurrency * 2)
+                         max_ack_pending=MAX_PENDING)
     tasks = [
         asyncio.create_task(channel.run(stop), name="receive"),
         asyncio.create_task(consume(sub, channel.handle_outbound, stop=stop, concurrency=concurrency,
                                     ready=channel.ready), name="deliver"),
         asyncio.create_task(_publish_status(channel, stop), name="status"),
+        asyncio.create_task(watch_database(stop), name="database"),
     ]
     log.info("Bot %s avviato", channel.source)
     try:
@@ -156,3 +154,4 @@ async def run_channel(channel: Channel, concurrency: int = 4):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await bus.close()
+        await channel.registry.close()
