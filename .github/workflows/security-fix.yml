@@ -1,0 +1,132 @@
+# A mano (Actions > Security fix > Run workflow): Claude cerca e corregge problemi di sicurezza, i test
+# girano, poi si apre una PR. Nessun merge automatico.
+# Tre job separati: Claude non può pubblicare, i test non vedono segreti, chi pubblica non esegue codice.
+# Richiede il secret ANTHROPIC_API_KEY e Settings > Actions > General >
+# "Allow GitHub Actions to create and approve pull requests".
+name: Security fix
+
+on:
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: "File o cartelle da esaminare, separati da spazi"
+        required: true
+        default: "core.py bus.py channel.py"
+      severity:
+        description: "Gravità minima"
+        type: choice
+        options: [HIGH, MEDIUM]
+        default: HIGH
+
+permissions: {}
+
+concurrency:
+  group: security-fix
+
+jobs:
+  fix:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.patch.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          claude_args: >-
+            --model claude-opus-5-5
+            --max-turns 60
+            --allowedTools "Read,Edit,Write,Glob,Grep"
+            --disallowedTools "Bash,WebFetch,WebSearch,Read(./credentials_backup.env),Edit(./.github/**),Edit(./.claude/**)"
+          prompt: |
+            Cerca vulnerabilità concrete e sfruttabili, di gravità almeno ${{ inputs.severity }}, solo in:
+            ${{ inputs.paths }}
+            Leggi prima docs/SICUREZZA.md e .github/security-scan-instructions.txt.
+            Correggi al massimo le 3 più gravi con la modifica più piccola possibile, aggiungendo un test in tests/
+            quando si può. Non indebolire test o controlli esistenti. Non toccare .github, .claude o file con segreti.
+            Se non trovi nulla di certo, non modificare niente.
+            Alla fine scrivi security-fix-summary.md nella radice, in italiano semplice: per ogni problema il file,
+            come si sfrutta e la correzione. Non includere segreti né dati personali.
+      - name: Prepara la patch
+        id: patch
+        run: |
+          mkdir out
+          if [ -f security-fix-summary.md ]; then mv security-fix-summary.md out/summary.md; else echo "Nessun riepilogo." > out/summary.md; fi
+          git add -A -- . ':!out'
+          git diff --cached --binary > out/fix.patch
+          if [ -s out/fix.patch ]; then echo "changed=true"; else echo "changed=false"; fi >> "$GITHUB_OUTPUT"
+      - if: steps.patch.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: security-fix
+          path: out
+          retention-days: 7
+
+  test:
+    needs: fix
+    if: needs.fix.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-fix
+          path: ${{ runner.temp }}/fix
+      - run: git apply --index "$RUNNER_TEMP/fix/fix.patch"
+      - name: Pi, nella versione del Dockerfile
+        run: npm install -g "@earendil-works/pi-coding-agent@$(sed -n 's/^ARG PI_VERSION=//p' Dockerfile)"
+      - run: bash tests/run.sh
+      - name: Costruisci tutte le immagini
+        run: |
+          for t in core whatsapp telegram web email setup interventi; do
+            docker build --target "$t" -t "condominio-$t" .
+          done
+
+  pull-request:
+    needs: [fix, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-fix
+          path: ${{ runner.temp }}/fix
+      - name: Apri la pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: security/fix-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          git apply --index "$RUNNER_TEMP/fix/fix.patch"
+          if git diff --cached --no-renames --name-only | grep -E '^(\.github|\.claude)/|(^|/)\.env|\.env$'; then
+            echo "::error::La patch tocca file riservati: PR non aperta"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -m "Sicurezza: correzioni proposte da Claude"
+          git push origin "$BRANCH"
+          { cat "$RUNNER_TEMP/fix/summary.md"; printf '\n---\nProposta automatica: test e immagini verificati, da rivedere a mano prima del merge.\n'; } > "$RUNNER_TEMP/body.md"
+          gh pr create --base "$BASE" --head "$BRANCH" --title "Sicurezza: correzioni proposte da Claude (da rivedere)" --body-file "$RUNNER_TEMP/body.md"

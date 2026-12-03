@@ -40,7 +40,7 @@ RUN cd mcp && uv sync --frozen --no-dev --python 3.12 && /app/mcp/.venv/bin/pyth
 # --- Core ----------------------------------------------------------------------
 FROM mcp AS core
 # Stessa versione di Pi con cui l'harness è stato provato
-ARG PI_VERSION=1.4.0
+ARG PI_VERSION=1.8.0
 RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}"
 COPY core.py pi_harness.py store.py dashboard.py draft_email.py ./
 COPY web web

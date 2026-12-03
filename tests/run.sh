@@ -20,7 +20,7 @@ if [ -n "$NATS_TEST_URL" ]; then
   BOT_API_KEY=test uv run python -m unittest tests.test_bus tests.test_email -v
 elif command -v docker >/dev/null; then
   # Server NATS temporaneo, rimosso alla fine
-  NATS_CONTAINER=$(docker run -d --rm -p 127.0.0.1::4222 nats:2.11-alpine -js)
+  NATS_CONTAINER=$(docker run -d --rm -p 127.0.0.1::4222 nats:2.14.10-alpine -js)
   trap 'rm -f "$PIDIR/.guard.test.mjs"; docker stop "$NATS_CONTAINER" >/dev/null' EXIT
   NATS_PORT=$(docker port "$NATS_CONTAINER" 4222 | head -1 | sed 's/.*://')
   sleep 1
@@ -33,7 +33,7 @@ if [ -n "$INTERVENTI_TEST_DATABASE_URL" ]; then
   uv run python -m unittest tests.test_interventi -v
 elif command -v docker >/dev/null; then
   # PostgreSQL temporaneo, rimosso alla fine
-  PG_CONTAINER=$(docker run -d --rm -e POSTGRES_USER=t -e POSTGRES_PASSWORD=t -e POSTGRES_DB=t -p 127.0.0.1::5432 postgres:17-alpine)
+  PG_CONTAINER=$(docker run -d --rm -e POSTGRES_USER=t -e POSTGRES_PASSWORD=t -e POSTGRES_DB=t -p 127.0.0.1::5432 postgres:17.12-alpine)
   trap 'rm -f "$PIDIR/.guard.test.mjs"; [ -n "$NATS_CONTAINER" ] && docker stop "$NATS_CONTAINER" >/dev/null; docker stop "$PG_CONTAINER" >/dev/null' EXIT
   PG_PORT=$(docker port "$PG_CONTAINER" 5432 | head -1 | sed 's/.*://')
   for _ in $(seq 60); do docker exec "$PG_CONTAINER" pg_isready -U t -d t -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 0.5; done

@@ -1,0 +1,13 @@
+**Condominio: isolamento tra condomini e canali:**
+- Un messaggio di un canale (telegram, whatsapp, web) che usa id, chat_id o reply_to di un altro canale
+- Accesso ai dati di un condomino (sessione Pi, identità del portale, documenti) da un'altra chat
+- chat_id, nomi di file o uuid usati per comporre percorsi senza controllo
+
+**Condominio: strumenti del modello:**
+- Testo dell'utente o dei documenti che fa eseguire comandi, leggere file o chiamare strumenti MCP oltre quelli previsti (harness/guard.ts)
+- Dati personali o segreti nelle risposte, nei log o nelle bozze di e-mail
+
+**Condominio: servizi e rete:**
+- Porte pubblicate oltre 127.0.0.1, percorsi Traefik nuovi senza login, webhook senza verifica della firma
+- Segreti passati a servizi che non ne hanno bisogno (compose.yaml, manifests/)
+- Login, cookie e X-Forwarded-* in interventi/ e nella chat web
