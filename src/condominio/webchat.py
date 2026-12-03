@@ -26,10 +26,8 @@ sua cartella. È l'indirizzo a dire di quale amministratore è la chat:
   /                   quella dell'amministratore scelto dall'admin (WEBCHAT_DEFAULT_USER), se c'è
 Un cookie vale solo per la chat che l'ha emesso.
 
-Context root (WEBCHAT_CONTEXT_ROOT, es. "/condominio"): app e API servite sotto quel prefisso
-(/condominio/, /condominio/api/session...), per stare dietro un proxy che non lo toglie
-(Contour in Kubernetes). Vuoto = radice del sito, come con Traefik in docker compose.
-Le pagine usano solo percorsi relativi, quindi funzionano con qualsiasi prefisso.
+Le pagine usano solo percorsi relativi, quindi la stessa chat funziona in / e sotto /c/<nome utente>/
+(`context_root`).
 """
 import asyncio
 import hashlib
@@ -449,11 +447,10 @@ async def _security_headers(request, handler):
 class MultiWebChat:
     """Una WebChat per amministratore, create e aggiornate secondo le impostazioni."""
 
-    def __init__(self, data_dir: str, submit, registry, *, trust_proxy: bool = False, context_root: str = ""):
+    def __init__(self, data_dir: str, submit, registry, *, trust_proxy: bool = False):
         """`submit(user_id, chat_id, text, msg_id)` mette il messaggio in coda."""
         self.data_dir, self.submit, self.registry = data_dir, submit, registry
         self.trust_proxy = trust_proxy
-        self.context_root = normalize_context_root(context_root)
         self.chats: dict[tuple[int, str], WebChat] = {}   # (user_id, prefisso)
         os.makedirs(data_dir, exist_ok=True)
 
@@ -498,14 +495,10 @@ class MultiWebChat:
         return chat
 
     def prefix(self, tenant) -> str:
-        return f"{self.context_root}/c/{tenant.username}"
+        return f"/c/{tenant.username}"
 
     def resolve(self, path: str) -> tuple[WebChat | None, str]:
         """(chat, percorso al suo interno); None se nessun amministratore risponde a quell'indirizzo."""
-        if self.context_root:
-            if not (path + "/").startswith(self.context_root + "/"):
-                return None, ""
-            path = path[len(self.context_root):]
         m = re.fullmatch(r"/c/([a-z0-9][a-z0-9._-]{2,39})(/.*)?", path)
         if m:
             tenant = self.registry.by_username(m.group(1))
@@ -515,7 +508,7 @@ class MultiWebChat:
         tenant = self.registry.by_username(self.registry.system.get("WEBCHAT_DEFAULT_USER") or "")
         if tenant is None or not self.enabled(tenant):
             return None, path
-        return self.chat(tenant, self.context_root), path
+        return self.chat(tenant, ""), path
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         chat, path = self.resolve(request.path)
@@ -540,5 +533,5 @@ async def start(webchat: "WebChat | MultiWebChat", port: int, host: str = "0.0.0
     runner = web.AppRunner(webchat.build_app(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
-    log.info("Chat web in ascolto sulla porta %s, percorso %s/", port, webchat.context_root)
+    log.info("Chat web in ascolto sulla porta %s", port)
     return runner

@@ -36,8 +36,7 @@ class WebChannel(Channel):
         super().__init__(bus, registry)
         self.port = port
         self.chat = webchat.MultiWebChat(data_dir, self.submit_web, registry,
-                                         trust_proxy=env_flag("WEBCHAT_TRUST_PROXY", default=False),
-                                         context_root=os.getenv("WEBCHAT_CONTEXT_ROOT", ""))
+                                         trust_proxy=env_flag("WEBCHAT_TRUST_PROXY", default=False))
 
     def status(self) -> dict:
         return {"state": "open" if self.registry.system_flag("WEBCHAT_ENABLED") else "disabled"}

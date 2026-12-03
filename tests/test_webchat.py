@@ -253,7 +253,7 @@ class WebChatTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ContextRootTest(unittest.IsolatedAsyncioTestCase):
-    """Dietro Contour (Kubernetes) l'app sta sotto /condominio e il prefisso non viene tolto."""
+    """La chat di un amministratore sta sotto un prefisso (/c/<nome utente>)."""
 
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()

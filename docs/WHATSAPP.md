@@ -50,8 +50,7 @@ WhatsApp (o da cui si elimina prima l'account WhatsApp), in grado di ricevere SM
    verificare la firma `X-Hub-Signature-256` di ogni notifica.
 5. **Webhook** – prima avvia il servizio con le variabili del punto 2 (il container deve rispondere),
    poi *WhatsApp → Configurazione → Webhook*:
-   - URL di callback: `https://PUBLIC_HOST/whatsapp/webhook` (su Kubernetes
-     `https://<host>/condominio/whatsapp/webhook`); serve un certificato valido (Let's Encrypt va bene);
+   - URL di callback: `https://PUBLIC_HOST/whatsapp/webhook`; serve un certificato valido (Let's Encrypt va bene);
    - Token di verifica: la stessa stringa di `WHATSAPP_VERIFY_TOKEN` (es. `openssl rand -hex 24`);
    - *Verifica e salva*, poi in *Campi webhook* attiva **`messages`** (messaggi ricevuti e stati).
 6. **Pagamento** – *WhatsApp Manager → Impostazioni di pagamento*: dal 1° ottobre 2026 le risposte di
@@ -77,7 +76,7 @@ Se i messaggi non arrivano pur con il webhook verificato, iscrivi l'app all'acco
 | `WHATSAPP_OPTIN_NOTICE` / `WHATSAPP_OPTIN_REQUEST` | testo italiano | Testi dell'informativa e della richiesta di consenso |
 | `WHATSAPP_TYPING_INDICATOR` | `true` | Spunte blu e "sta scrivendo" alla ricezione |
 | `WHATSAPP_API_VERSION` | `v24.0` | Versione della Graph API (Meta le ritira dopo circa due anni) |
-| `WHATSAPP_WEBHOOK_PORT` / `WHATSAPP_WEBHOOK_PATH` | `8082` / `/whatsapp/webhook` | Già impostati da compose e manifest |
+| `WHATSAPP_WEBHOOK_PORT` | `8082` | Già impostata da compose |
 
 Le modifiche valgono appena salvate. Nell'interfaccia dell'admin (Stato e QR)
 compaiono numero e nome verificato, oppure l'errore restituito da Meta (token scaduto, ID errato…).

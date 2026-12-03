@@ -80,8 +80,7 @@ def make_cloud(on_message, registry: Registry):
                 "verify_token": get("WHATSAPP_VERIFY_TOKEN"), "api_version": get("WHATSAPP_API_VERSION"),
                 "phone_number_ids": registry.whatsapp_lines()}
 
-    return WhatsAppCloud(on_message, config, port=int(os.getenv("WHATSAPP_WEBHOOK_PORT", "8082")),
-                         path=os.getenv("WHATSAPP_WEBHOOK_PATH", "/whatsapp/webhook"))
+    return WhatsAppCloud(on_message, config, port=int(os.getenv("WHATSAPP_WEBHOOK_PORT", "8082")))
 
 
 def make_baileys(on_message, bridge_dir: str = BRIDGE_DIR, auth_dir: str = WHATSAPP_AUTH_DIR):
