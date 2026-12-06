@@ -17,6 +17,9 @@ PI_AGENT_DIR = os.path.abspath(os.getenv("PI_CODING_AGENT_DIR", os.path.join(
 IDENTITY_FILE = "identita-portale.json"  # scritto da harness/cedhouse.ts
 CONVERSATION_STATE_FILE = "conversazione.json"  # scritto da pi_harness.PiSession (chiusure)
 CHAT_PREFIX = "chat-"  # cartelle create da pi_harness.PiSession
+# Messaggi senza il bot (WhatsApp in coesistenza: risponde l'amministratore dal telefono), scritti dal core.
+# Non è un .jsonl: Pi non deve scambiarlo per una sua trascrizione.
+MANUAL_FILE = "whatsapp-manuale.ndjson"
 # Nomi ammessi nelle URL delle sessioni: niente "/", "..", né file diversi dai .jsonl di Pi
 # (nella stessa cartella c'è identita-portale.json, che non va esposto)
 _DIR_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -176,6 +179,33 @@ def conversation(entries: list[dict]) -> list[dict]:
     return result
 
 
+def append_manual(sessions_dir: str, chat_id: str, entry: dict) -> None:
+    """Aggiunge un messaggio scritto senza il bot (role "user" o "admin") all'archivio della chat."""
+    path = os.path.join(sessions_dir, CHAT_PREFIX + chat_id)
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, MANUAL_FILE), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _manual(chat_path: str) -> list[dict]:
+    """Messaggi scritti senza il bot, in ordine e senza doppioni (un messaggio riconsegnato si scrive due volte)."""
+    path = os.path.join(chat_path, MANUAL_FILE)
+    if not os.path.isfile(path) or os.path.islink(path):
+        return []
+    try:
+        entries = _read_jsonl(path)
+    except OSError as exc:
+        log.warning("Archivio illeggibile %s: %s", path, exc)
+        return []
+    seen, out = set(), []
+    for e in entries:
+        if e.get("id") in seen or e.get("role") not in ("user", "admin"):
+            continue
+        seen.add(e.get("id"))
+        out.append({"role": e["role"], "text": str(e.get("text") or ""), "timestamp": e.get("timestamp")})
+    return sorted(out, key=lambda m: m["timestamp"] or "")
+
+
 def _chat_dir(sessions_dir: str, chat: str) -> str | None:
     """Cartella di una chat del bot (chat-<id>), o None se il nome non è valido o non esiste."""
     if not _DIR_RE.match(chat) or not chat.startswith(CHAT_PREFIX) or len(chat) == len(CHAT_PREFIX):
@@ -219,7 +249,7 @@ def clear_messages(sessions_dir: str, chat: str) -> int | None:
     removed = 0
     for name in os.listdir(path):
         full = os.path.join(path, name)
-        if _FILE_RE.match(name) and os.path.isfile(full) and not os.path.islink(full):
+        if (_FILE_RE.match(name) or name == MANUAL_FILE) and os.path.isfile(full) and not os.path.islink(full):
             os.remove(full)
             removed += 1
     return removed
@@ -275,8 +305,8 @@ def list_people(sessions_dir: str) -> list[dict]:
         if not _DIR_RE.match(chat) or chat in (".", "..") or not os.path.isdir(chat_path) \
                 or os.path.islink(chat_path):
             continue
-        transcripts = _transcripts(chat_path)
-        if not transcripts:
+        transcripts, manual = _transcripts(chat_path), _manual(chat_path)
+        if not transcripts and not manual:
             continue
         identity = read_identity(sessions_dir, chat)
         if identity and identity.get("invalid"):
@@ -290,13 +320,19 @@ def list_people(sessions_dir: str) -> list[dict]:
             msgs = conversation(entries)
             if msgs and (last is None or (msgs[-1]["timestamp"] or "") >= (last["timestamp"] or "")):
                 last = msgs[-1]
+        if manual:
+            user_messages += sum(m["role"] == "user" for m in manual)
+            if manual[-1]["timestamp"] and (updated is None or manual[-1]["timestamp"] > updated):
+                updated = manual[-1]["timestamp"]
+            if last is None or (manual[-1]["timestamp"] or "") >= (last["timestamp"] or ""):
+                last = manual[-1]
         key = _person_key(identity, chat)
         p = people.setdefault(key, {
             "key": key, "soggetto": (identity or {}).get("soggetto"),
             "condominio": (identity or {}).get("condominio"), "identificato": (identity or {}).get("data"),
             "chats": [], "conversazioni": 0, "messaggi": 0, "updated": None, "ultimo": None})
         p["chats"].append({"chat": chat, "canale": _channel(chat), "updated": updated})
-        p["conversazioni"] += len(transcripts)
+        p["conversazioni"] += len(transcripts) + bool(manual)
         p["messaggi"] += user_messages
         if updated and (p["updated"] is None or updated > p["updated"]):
             p["updated"] = updated
@@ -316,7 +352,12 @@ def chat_conversations(sessions_dir: str, chat: str) -> list[dict] | None:
     if not os.path.isdir(path) or os.path.islink(path):
         return None
     closures = _closures(path)
-    return [{"file": name, "chat": chat, "canale": _channel(chat),
-             "started": summarize_session(entries)["started"], "chiusura": closures.get(name),
-             "messages": conversation(entries)}
-            for name, entries in _transcripts(path)]
+    out = [{"file": name, "chat": chat, "canale": _channel(chat),
+            "started": summarize_session(entries)["started"], "chiusura": closures.get(name),
+            "messages": conversation(entries)}
+           for name, entries in _transcripts(path)]
+    manual = _manual(path)
+    if manual:  # una "conversazione" sola: i messaggi scambiati con l'amministratore, bot in pausa
+        out.append({"file": MANUAL_FILE, "chat": chat, "canale": _channel(chat), "started": manual[0]["timestamp"],
+                    "chiusura": None, "manuale": True, "messages": manual})
+    return out

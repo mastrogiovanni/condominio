@@ -2,7 +2,10 @@
 
     gestione.sistema        stato interno (a chi vanno i dati precedenti al multi-amministratore)
     gestione.impostazioni   impostazioni di ogni amministratore (impostazioni.UTENTE), per user_id
-    gestione.linee          numero WhatsApp riservato a un amministratore (Phone Number ID)
+    gestione.linee          numero WhatsApp riservato a un amministratore (Phone Number ID); se collegato
+                            dall'amministratore con Embedded Signup anche account, token e coesistenza
+    gestione.whatsapp_link  link monouso per collegare il proprio WhatsApp Business (whatsapp_onboarding.py)
+    gestione.whatsapp_pausa conversazioni in cui il bot tace: l'amministratore ha risposto dal telefono
     gestione.numeri         numeri e ID di chi scrive sulle linee comuni -> user_id (uno solo)
     interventi.amministratori   gli account: il loro id è lo user_id (interventi/accounts.py)
 
@@ -17,8 +20,10 @@ Di chi è un messaggio:
   linea comune -> l'amministratore che ha elencato il numero (o l'ID Telegram) di chi scrive
 """
 import asyncio
+import hashlib
 import logging
 import re
+import secrets
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
@@ -65,7 +70,30 @@ CREATE TABLE IF NOT EXISTS gestione.numeri (
     PRIMARY KEY (canale, numero)
 );
 CREATE INDEX IF NOT EXISTS numeri_user ON gestione.numeri (user_id);
+
+-- Numero collegato dall'amministratore (Embedded Signup): account WhatsApp, token dell'integrazione,
+-- coesistenza con l'app WhatsApp Business sul telefono
+ALTER TABLE gestione.linee ADD COLUMN IF NOT EXISTS waba_id TEXT;
+ALTER TABLE gestione.linee ADD COLUMN IF NOT EXISTS access_token TEXT;
+ALTER TABLE gestione.linee ADD COLUMN IF NOT EXISTS coesistenza BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE gestione.linee ADD COLUMN IF NOT EXISTS numero TEXT;
+ALTER TABLE gestione.linee ADD COLUMN IF NOT EXISTS collegata TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS gestione.whatsapp_link (
+    token_hash TEXT PRIMARY KEY,
+    user_id    BIGINT NOT NULL REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    scade      TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gestione.whatsapp_pausa (
+    user_id BIGINT NOT NULL REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    numero  TEXT NOT NULL,
+    dal     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, numero)
+);
 """
+
+LINK_MINUTES = 60     # validità del link per collegare WhatsApp Business
 
 
 class Conflitto(ValueError):
@@ -92,6 +120,8 @@ class Tenant:
     attivo: bool
     values: dict[str, str] = field(default_factory=dict)
     phone_number_id: str = ""
+    line_token: str = ""         # token del numero collegato con Embedded Signup (vuoto = quello dell'admin)
+    coexistence: bool = False    # il numero è anche nell'app WhatsApp Business del telefono
 
     def get(self, key: str) -> str:
         return self.values.get(key) or ""
@@ -210,21 +240,90 @@ async def save_user(conn, user_id: int, values: dict[str, str]) -> None:
         await notify(conn)
 
 
-async def set_line(conn, user_id: int, phone_number_id: str) -> None:
-    """Numero WhatsApp riservato a un amministratore (vuoto = usa quello comune)."""
+async def set_line(conn, user_id: int, phone_number_id: str, *, waba_id: str | None = None,
+                   access_token: str | None = None, coexistence: bool = False, numero: str | None = None) -> None:
+    """Numero WhatsApp riservato a un amministratore (vuoto = usa quello comune).
+
+    Con access_token è un numero collegato dall'amministratore (Embedded Signup): si usa il suo token.
+    Lo stesso numero senza access_token (l'admin salva la scheda dell'amministratore) lascia il collegamento com'è."""
     async with conn.transaction():
         await _lock(conn)
+        current = await conn.fetchval("SELECT phone_number_id FROM gestione.linee WHERE user_id = $1", user_id)
+        if phone_number_id and current == phone_number_id and access_token is None:
+            await sync_numbers(conn, user_id)
+            await notify(conn)
+            return
         await conn.execute("DELETE FROM gestione.linee WHERE user_id = $1", user_id)
         if phone_number_id:
             if load_system().get("WHATSAPP_PHONE_NUMBER_ID") == phone_number_id:
                 raise Conflitto("phone_number_id", "È il numero comune: lascia vuoto per usarlo")
             try:
                 async with conn.transaction():
-                    await conn.execute("INSERT INTO gestione.linee VALUES ($1, $2)", user_id, phone_number_id)
+                    await conn.execute(
+                        "INSERT INTO gestione.linee (user_id, phone_number_id, waba_id, access_token, coesistenza, "
+                        "numero, collegata) VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::text IS NULL THEN NULL "
+                        "ELSE now() END)", user_id, phone_number_id, waba_id, access_token, coexistence, numero)
             except asyncpg.UniqueViolationError:
                 raise Conflitto("phone_number_id", "Questo Phone Number ID è già di un altro amministratore") from None
         await sync_numbers(conn, user_id)
         await notify(conn)
+
+
+async def get_line(conn, user_id: int) -> dict | None:
+    """Il numero riservato dell'amministratore, senza il token."""
+    row = await conn.fetchrow("SELECT phone_number_id, waba_id, coesistenza, numero, collegata, "
+                              "access_token IS NOT NULL AS proprio FROM gestione.linee WHERE user_id = $1", user_id)
+    return dict(row) if row else None
+
+
+# --- Collegamento di WhatsApp Business (whatsapp_onboarding.py) -------------------------------------
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def create_link(conn, user_id: int) -> str:
+    """Link monouso per collegare il proprio WhatsApp Business: si salva solo l'impronta del token."""
+    token = secrets.token_urlsafe(32)
+    await conn.execute("DELETE FROM gestione.whatsapp_link WHERE scade < now() OR user_id = $1", user_id)
+    await conn.execute("INSERT INTO gestione.whatsapp_link VALUES ($1, $2, now() + make_interval(mins => $3))",
+                       _hash(token), user_id, LINK_MINUTES)
+    return token
+
+
+async def link_owner(conn, token: str, *, consume: bool = False) -> int | None:
+    """Amministratore del link, se valido e attivo; con consume il link non vale più."""
+    if not token or len(token) > 100:
+        return None
+    sql = "DELETE FROM gestione.whatsapp_link" if consume else "SELECT user_id FROM gestione.whatsapp_link"
+    return await conn.fetchval(
+        f"{sql} WHERE token_hash = $1 AND scade > now() AND user_id IN "
+        f"(SELECT id FROM interventi.amministratori WHERE attivo){' RETURNING user_id' if consume else ''}",
+        _hash(token))
+
+
+# --- Bot in pausa: l'amministratore risponde dal telefono ------------------------------------------
+
+async def pause(conn, user_id: int, numero: str) -> bool:
+    """Il bot tace con questo condomino finché l'amministratore non lo riattiva. True se è una pausa nuova."""
+    added = await conn.fetchval("INSERT INTO gestione.whatsapp_pausa (user_id, numero) VALUES ($1, $2) "
+                                "ON CONFLICT DO NOTHING RETURNING true", user_id, numero)
+    if added:
+        await notify(conn)
+    return bool(added)
+
+
+async def resume(conn, user_id: int, numero: str) -> bool:
+    removed = await conn.fetchval("DELETE FROM gestione.whatsapp_pausa WHERE user_id = $1 AND numero = $2 "
+                                  "RETURNING true", user_id, numero)
+    if removed:
+        await notify(conn)
+    return bool(removed)
+
+
+async def paused(conn, user_id: int) -> list[dict]:
+    return [dict(r) for r in await conn.fetch(
+        "SELECT numero, dal FROM gestione.whatsapp_pausa WHERE user_id = $1 ORDER BY dal DESC", user_id)]
 
 
 async def sync_numbers(conn, user_id: int, system: dict[str, str] | None = None) -> None:
@@ -267,6 +366,7 @@ class Registry:
         self.legacy_owner: int | None = None
         self.tenants: dict[int, Tenant] = {}
         self.numbers: dict[tuple[str, str], int] = {}
+        self.paused: set[tuple[int, str]] = set()   # (user_id, numero): il bot tace
         self.on_change: list[Callable[[], Awaitable[None] | None]] = []
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
@@ -339,21 +439,28 @@ class Registry:
             rows = await conn.fetch(
                 "SELECT user_id, chiave, valore FROM gestione.impostazioni WHERE $1::text[] IS NULL OR chiave = ANY($1)",
                 None if self.keys is None else list(self.keys))
-            lines = {r["user_id"]: r["phone_number_id"] for r in await conn.fetch("SELECT * FROM gestione.linee")}
+            lines = {r["user_id"]: r for r in await conn.fetch(
+                "SELECT user_id, phone_number_id, access_token, coesistenza FROM gestione.linee")}
             numbers = {(r["canale"], r["numero"]): r["user_id"] for r in await conn.fetch("SELECT * FROM gestione.numeri")}
+            paused = {(r["user_id"], r["numero"]) for r in await conn.fetch(
+                "SELECT user_id, numero FROM gestione.whatsapp_pausa")}
         values: dict[int, dict[str, str]] = {}
         for r in rows:
             values.setdefault(r["user_id"], {})[r["chiave"]] = r["valore"]
+        def line(user_id: int) -> dict:
+            r = lines.get(user_id)
+            return {} if r is None else {"phone_number_id": r["phone_number_id"], "line_token": r["access_token"] or "",
+                                         "coexistence": r["coesistenza"]}
         tenants = {p["id"]: Tenant(p["id"], p["username"], p["nome"], p["attivo"],
-                                   UTENTE.load(values.get(p["id"], {})), lines.get(p["id"], "")) for p in people}
+                                   UTENTE.load(values.get(p["id"], {})), **line(p["id"])) for p in people}
         owner = int(state[LEGACY_OWNER]) if str(state.get(LEGACY_OWNER, "")).isdigit() else None
         loaded = SISTEMA.load({k: v for k, v in system.items() if self.keys is None or k in self.keys
                                or k in ("LOG_LEVEL",)})
         self._version = version
-        state = (loaded, tenants, numbers, owner)
-        if state == (self.system, self.tenants, self.numbers, self.legacy_owner):
+        state = (loaded, tenants, numbers, owner, paused)
+        if state == (self.system, self.tenants, self.numbers, self.legacy_owner, self.paused):
             return
-        self.system, self.tenants, self.numbers, self.legacy_owner = state
+        self.system, self.tenants, self.numbers, self.legacy_owner, self.paused = state
         set_log_level(self.system.get("LOG_LEVEL"))
         for callback in self.on_change:
             try:
@@ -389,7 +496,7 @@ class Registry:
         """Tutti i segreti in memoria (filtro delle risposte, security.OutputFilter)."""
         out = [self.system.get(k) for k in SISTEMA.secret_keys]
         for t in self.tenants.values():
-            out += [t.values.get(k) for k in UTENTE.secret_keys]
+            out += [t.values.get(k) for k in UTENTE.secret_keys] + [t.line_token]
         return [v for v in out if v]
 
     # --- WhatsApp ------------------------------------------------------------------------
@@ -402,6 +509,19 @@ class Registry:
         """Phone Number ID da cui scrive l'amministratore: il suo, altrimenti quello comune."""
         reserved = tenant.phone_number_id if tenant is not None else ""
         return reserved or self.system.get("WHATSAPP_PHONE_NUMBER_ID") or ""
+
+    def whatsapp_tokens(self) -> dict[str, str]:
+        """Token dei numeri collegati dagli amministratori (gli altri usano quello dell'admin)."""
+        return {t.phone_number_id: t.line_token for t in self.active() if t.phone_number_id and t.line_token}
+
+    def whatsapp_tenant(self, phone_number_id: str | None) -> Tenant | None:
+        """L'amministratore del numero riservato (None per quello comune o sconosciuto)."""
+        if not phone_number_id:
+            return None
+        return next((t for t in self.active() if t.phone_number_id == phone_number_id), None)
+
+    def is_paused(self, user_id: int | None, numero: str) -> bool:
+        return user_id is not None and (user_id, numero) in self.paused
 
     def whatsapp_lines(self) -> set[str]:
         """Phone Number ID da accettare nel webhook."""

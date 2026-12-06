@@ -26,6 +26,7 @@ setup_logging()
 from condominio import dashboard  # noqa: E402
 from condominio import documenti_redis  # noqa: E402
 from condominio import pi_harness  # noqa: E402
+from condominio import trascrizioni  # noqa: E402
 from condominio.bus import IN_PREFIX, IN_STREAM, MAX_PENDING, SOURCES, Bus, Inbound, Outbound, consume  # noqa: E402
 from condominio.pi_harness import PiResult, SessionPool  # noqa: E402
 from condominio.security import MAX_MESSAGE_CHARS, OutputFilter, RateLimiter, sanitize_input  # noqa: E402
@@ -124,9 +125,17 @@ class Core:
             return (await self.store.record(**who, text=None, status="blocked", reply=None))["reply"]
 
         text = m.text or ""
-        log.info("MESSAGE RECEIVED: %s user_id=%s chat_id=%s sender=%s (%s): %r", m.id, tenant.id, m.chat_id, m.sender,
-                 m.sender_name, text)
+        log.info("MESSAGE RECEIVED: %s user_id=%s chat_id=%s sender=%s (%s) mode=%s: %r", m.id, tenant.id, m.chat_id,
+                 m.sender, m.sender_name, m.mode, text)
         stored_text = text[:MAX_STORED_TEXT]
+
+        # Solo archivio (WhatsApp in coesistenza): risponde l'amministratore dal telefono, il bot tace
+        if m.mode in ("record", "echo"):
+            await asyncio.to_thread(trascrizioni.append_manual, trascrizioni.sessions_dir(tenant.id), m.chat_id, {
+                "id": m.id, "role": "admin" if m.mode == "echo" else "user", "text": stored_text,
+                "timestamp": m.received_at})
+            await self.store.record(**who, text=stored_text, status="manual" if m.mode == "echo" else "paused")
+            return None
 
         # 2. Limite di frequenza: solo alla prima consegna, una riconsegna non è un nuovo messaggio
         if row is None:
@@ -206,6 +215,8 @@ def decode(data: bytes) -> Inbound:
         raise InvalidMessage(str(e)) from e
     if not CHAT_ID_RE.match(m.chat_id) or m.chat_id in (".", ".."):
         raise InvalidMessage(f"chat_id non valido: {m.chat_id!r}")
+    if m.mode not in ("reply", "record", "echo"):
+        raise InvalidMessage(f"mode non valido: {m.mode!r}")
     if m.allowed and not isinstance(m.text, str):
         raise InvalidMessage("testo mancante")
     return m

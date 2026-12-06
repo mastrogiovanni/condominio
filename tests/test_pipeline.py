@@ -1,5 +1,7 @@
 """Percorso di un messaggio senza NATS né database: core (controlli, Pi finto, idempotenza) e bot."""
 import asyncio
+import tempfile
+import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -142,6 +144,25 @@ class TestCore(unittest.IsolatedAsyncioTestCase):
         self.core.rate_limiter = mock.Mock(check=mock.Mock(return_value=None))
         await self.core.handle(queued(inbound()))
         self.core.rate_limiter.check.assert_called_once_with((1, "39333"))
+
+    async def test_coexistence_messages_are_archived_without_reply(self):
+        """Bot in pausa: il messaggio del condomino e quello dell'amministratore dal telefono si archiviano."""
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(core.trascrizioni, "sessions_dir", lambda user_id: os.path.join(tmp, str(user_id))):
+            await self.core.handle(queued(inbound(id="whatsapp:39333:a", mode="record", text="Grazie")))
+            await self.core.handle(queued(inbound(id="whatsapp:39333:b", mode="echo", text="Prego!")))
+            await self.core.handle(queued(inbound(id="whatsapp:39333:b", mode="echo", text="Prego!")))  # doppione
+            convs = core.trascrizioni.chat_conversations(os.path.join(tmp, "1"), "chat-wa-39333")
+        self.assertEqual((self.asked, self.bus.outbound), ([], []))
+        self.assertEqual([self.store.rows[i]["status"] for i in ("whatsapp:39333:a", "whatsapp:39333:b")],
+                         ["paused", "manual"])
+        [conv] = convs
+        self.assertTrue(conv["manuale"])
+        self.assertEqual([(m["role"], m["text"]) for m in conv["messages"]], [("user", "Grazie"), ("admin", "Prego!")])
+
+    async def test_unknown_mode_is_discarded(self):
+        await self.core.handle(queued(inbound(mode="altro")))
+        self.assertEqual((self.store.rows, self.asked), ({}, []))
 
     async def test_answered_and_queued(self):
         m = inbound()

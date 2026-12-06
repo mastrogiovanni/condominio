@@ -205,6 +205,25 @@ class PeopleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(anon["chats"][0]["canale"], "Chat web")
         self.assertIsNone(people[2]["condominio"])  # identità illeggibile = non identificato
 
+    def test_messages_written_without_the_bot(self):
+        """Coesistenza: i messaggi con il bot in pausa contano per la persona e si leggono come una conversazione."""
+        for e in ({"id": "a", "role": "user", "text": "Grazie", "timestamp": "2026-11-05T09:00:00Z"},
+                  {"id": "b", "role": "admin", "text": "Prego!", "timestamp": "2026-11-05T09:01:00Z"},
+                  {"id": "b", "role": "admin", "text": "Prego!", "timestamp": "2026-11-05T09:01:00Z"}):
+            trascrizioni.append_manual(self.dir, "wa-39333", e)
+        trascrizioni.append_manual(self.dir, "wa-39444", {"id": "c", "role": "user", "text": "Solo qui",
+                                                          "timestamp": "2026-11-06T09:00:00Z"})
+        people = trascrizioni.list_people(self.dir)
+        self.assertEqual(people[0]["chats"][0]["chat"], "chat-wa-39444")  # solo messaggi senza bot: compare
+        rossi = next(p for p in people if p["key"] == "id:anemoni 18|rossi mario")
+        self.assertEqual((rossi["conversazioni"], rossi["messaggi"]), (4, 4))
+        self.assertEqual((rossi["ultimo"]["role"], rossi["ultimo"]["text"]), ("admin", "Prego!"))
+        convs = trascrizioni.chat_conversations(self.dir, "chat-wa-39333")
+        self.assertEqual([c["file"] for c in convs], ["a.jsonl", trascrizioni.MANUAL_FILE])
+        self.assertEqual([m["text"] for m in convs[1]["messages"]], ["Grazie", "Prego!"])
+        self.assertEqual(trascrizioni.clear_messages(self.dir, "chat-wa-39333"), 2)
+        self.assertEqual(trascrizioni.chat_conversations(self.dir, "chat-wa-39333"), [])
+
     def test_chat_conversations_in_order_with_closures(self):
         convs = trascrizioni.chat_conversations(self.dir, "chat-123")
         self.assertEqual([c["file"] for c in convs], ["vecchia.jsonl", "nuova.jsonl"])

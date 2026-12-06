@@ -58,6 +58,8 @@ body.data-page .content { max-width: 1500px; }
 .pg-msg.user .bubble { background: var(--surface-2); border: 1px solid var(--border); }
 .pg-msg.bot { align-items: flex-end; }
 .pg-msg.bot .bubble { background: var(--primary-soft); }
+.pg-msg.admin { align-items: flex-end; }
+.pg-msg.admin .bubble { background: var(--surface-2); border: 1px solid var(--primary-soft); }
 .pg-msg.bot.error .bubble { background: var(--danger-soft); color: var(--danger); font-style: italic; }
 
 /* Per condominio */

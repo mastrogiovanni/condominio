@@ -202,7 +202,7 @@ services:
       # Webhook della Cloud API (solo con WHATSAPP_PROVIDER=cloud): Meta vi invia i messaggi
       # firmati con l'App Secret. Il resto dell'host resta alla chat web (priorità più alta qui).
       - "traefik.enable=true"
-      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:-localhost}`) && Path(`/whatsapp/webhook`)"
+      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:-localhost}`) && (Path(`/whatsapp/webhook`) || Path(`/whatsapp/collega`))"
       - "traefik.http.routers.condominio-whatsapp.priority=100"
       - "traefik.http.routers.condominio-whatsapp.entrypoints=websecure"
       - "traefik.http.routers.condominio-whatsapp.tls=true"

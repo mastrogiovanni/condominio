@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import asyncpg
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from condominio import admin
@@ -17,6 +18,7 @@ from condominio import documenti_redis
 from condominio import pi_harness
 from condominio import tenants
 from condominio import trascrizioni
+from condominio import whatsapp_onboarding
 from condominio.impostazioni import SISTEMA, UTENTE
 from condominio.store import Store
 
@@ -529,6 +531,151 @@ class LegacyFilesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.hashes[f"documento:{uid}"]["file_originale"], os.path.join(tmp, "5", f"{uid}.pdf"))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "5", f"{uid}.pdf")))
             self.assertEqual(await documenti_redis.adopt(r, 5), 0)
+
+
+class WhatsAppBusinessTest(DbCase):
+    """Collegamento del WhatsApp Business dell'amministratore (Embedded Signup, coesistenza) e bot in pausa."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.graph = []
+
+        async def handler(request):
+            body = await request.json() if request.can_read_body else None
+            self.graph.append((request.method, request.path, dict(request.query), body,
+                               request.headers.get("Authorization")))
+            path = request.path.split("/", 2)[2]
+            if path == "oauth/access_token":
+                return web.json_response({"access_token": "token-cliente", "token_type": "bearer"})
+            if path == "999/phone_numbers":
+                return web.json_response({"data": [{"id": "555555"}]})
+            if path == "555555":
+                return web.json_response({"display_phone_number": "+39 391 115 7714", "verified_name": "Studio",
+                                          "is_on_biz_app": True, "platform_type": "CLOUD_API", "id": "555555"})
+            return web.json_response({"success": True})
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", handler)
+        self.meta = TestServer(app)
+        await self.meta.start_server()
+        self.addAsyncCleanup(self.meta.close)
+        self.config = lambda: {"meta_app_id": "1837905970796446", "meta_config_id": "42", "app_secret": "s" * 32,
+                               "verify_token": "vt", "api_version": "v24.0"}
+
+    async def test_link_is_single_use_and_personal(self):
+        a = await self.user("rossi")
+        b = await self.user("bianchi")
+        async with self.registry.pool.acquire() as conn:
+            token = await tenants.create_link(conn, a)
+            self.assertEqual(await tenants.link_owner(conn, token), a)
+            self.assertIsNone(await tenants.link_owner(conn, token + "x"))
+            other = await tenants.create_link(conn, b)
+            self.assertEqual(await tenants.link_owner(conn, token, consume=True), a)
+            self.assertIsNone(await tenants.link_owner(conn, token))  # usato
+            await conn.execute("UPDATE gestione.whatsapp_link SET scade = now() - interval '1 second'")
+            self.assertIsNone(await tenants.link_owner(conn, other))  # scaduto
+
+    async def test_coexistence_onboarding(self):
+        a = await self.user("rossi")
+        await self.system(WHATSAPP_PROVIDER="cloud", WHATSAPP_PHONE_NUMBER_ID="111111")
+        linked = []
+        onb = whatsapp_onboarding.Onboarding(self.registry, self.config, graph_url=str(self.meta.make_url("")),
+                                             on_linked=lambda: linked.append(True))
+        self.addAsyncCleanup(onb.close)
+        result = await onb.onboard(a, "codice", "999", "", whatsapp_onboarding.COEXISTENCE_EVENT, "esempio.it")
+        self.assertEqual(result, {"numero": "+39 391 115 7714", "nome": "Studio", "coesistenza": True,
+                                  "errori_sincronizzazione": []})
+        calls = [(m, p) for m, p, *_ in self.graph]
+        self.assertEqual(calls, [("GET", "/v24.0/oauth/access_token"), ("GET", "/v24.0/999/phone_numbers"),
+                                 ("GET", "/v24.0/555555"), ("POST", "/v24.0/999/subscribed_apps"),
+                                 ("POST", "/v24.0/555555/smb_app_data"), ("POST", "/v24.0/555555/smb_app_data")])
+        self.assertEqual(self.graph[0][2], {"client_id": "1837905970796446", "client_secret": "s" * 32, "code": "codice"})
+        self.assertEqual(self.graph[3][3], {"override_callback_uri": "https://esempio.it/whatsapp/webhook",
+                                            "verify_token": "vt"})
+        self.assertEqual([g[3]["sync_type"] for g in self.graph[4:]], ["smb_app_state_sync", "history"])
+        self.assertTrue(all(g[4] == "Bearer token-cliente" for g in self.graph[1:]))  # mai registrato: già nell'app
+        self.assertEqual(linked, [True])
+        t = self.registry.get(a)
+        self.assertEqual((t.phone_number_id, t.line_token, t.coexistence), ("555555", "token-cliente", True))
+        self.assertEqual(self.registry.whatsapp_tokens(), {"555555": "token-cliente"})
+        self.assertIn("token-cliente", self.registry.secrets)
+        self.assertIn("555555", self.registry.whatsapp_lines())
+        async with self.registry.pool.acquire() as conn:
+            line = await tenants.get_line(conn, a)
+        self.assertEqual((line["numero"], line["proprio"], line["coesistenza"]), ("+39 391 115 7714", True, True))
+        self.assertNotIn("access_token", line)
+        # L'admin salva la scheda dell'amministratore con lo stesso numero: il collegamento resta
+        await self.line(a, "555555")
+        self.assertEqual(self.registry.get(a).line_token, "token-cliente")
+        await self.line(a, "")  # tolto dall'admin: torna al numero comune
+        self.assertEqual(self.registry.whatsapp_tokens(), {})
+
+    async def test_onboarding_page(self):
+        a = await self.user("rossi")
+        onb = whatsapp_onboarding.Onboarding(self.registry, self.config, graph_url=str(self.meta.make_url("")))
+        app = web.Application()
+        onb.routes(app)
+        async with TestClient(TestServer(app)) as client:
+            async with self.registry.pool.acquire() as conn:
+                token = await tenants.create_link(conn, a)
+            self.assertEqual((await client.get("/whatsapp/collega", params={"t": "falso"})).status, 403)
+            page = await client.get("/whatsapp/collega", params={"t": token})
+            text = await page.text()
+            self.assertEqual(page.status, 200)
+            self.assertIn("1837905970796446", text)
+            self.assertIn("connect.facebook.net", page.headers["Content-Security-Policy"])
+            bad = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "x"})
+            self.assertEqual(bad.status, 400)
+            foreign = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "999"},
+                                        headers={"Origin": "https://altro.example"})
+            self.assertEqual(foreign.status, 403)
+            ok = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "999",
+                                                              "phone_number_id": "555555", "event": "FINISH"})
+            self.assertEqual(((await ok.json())["numero"], ok.status), ("+39 391 115 7714", 200))
+            again = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "999"})
+            self.assertEqual(again.status, 403)  # il link vale una volta sola
+
+    async def test_dashboard(self):
+        a = await self.user("rossi")
+        dash = dashboard.Dashboard(self.registry, None, mock.AsyncMock(return_value={"linea": None, "state": None}))
+        c = TestClient(TestServer(dashboard.build_app(dash)))
+        await c.start_server()
+        self.addAsyncCleanup(c.close)
+        await c.post("/api/login", json={"username": "rossi", "password": "password-rossi"})
+        await c.post("/api/password", json={"vecchia": "password-rossi", "nuova": "nuova password"})
+        d = await (await c.get("/api/whatsapp")).json()
+        self.assertEqual((d["linea"], d["pausa"]), (None, []))
+        self.assertIn("non è attiva", d["non_disponibile"])
+        self.assertEqual((await c.post("/api/whatsapp/collega")).status, 409)
+        await self.system(WHATSAPP_ENABLED="true", WHATSAPP_PROVIDER="cloud", META_APP_ID="1837905970796446",
+                          META_ES_CONFIG_ID="4242424")
+        with mock.patch.dict(os.environ, {"PUBLIC_HOST": "esempio.it"}):
+            self.assertIsNone((await (await c.get("/api/whatsapp")).json())["non_disponibile"])
+            r = await c.post("/api/whatsapp/collega")
+            url = (await r.json())["url"]
+        self.assertTrue(url.startswith("https://esempio.it/whatsapp/collega?t="))
+        async with self.registry.pool.acquire() as conn:
+            self.assertEqual(await tenants.link_owner(conn, url.partition("t=")[2]), a)
+            await tenants.pause(conn, a, "39333")
+        d = await (await c.get("/api/whatsapp")).json()
+        self.assertEqual([p["numero"] for p in d["pausa"]], ["39333"])
+        self.assertEqual((await c.delete("/api/whatsapp/pausa/39333")).status, 200)
+        self.assertEqual((await c.delete("/api/whatsapp/pausa/39333")).status, 404)
+
+    async def test_pause_and_resume(self):
+        a = await self.user("rossi")
+        async with self.registry.pool.acquire() as conn:
+            self.assertTrue(await tenants.pause(conn, a, "39333"))
+            self.assertFalse(await tenants.pause(conn, a, "39333"))
+        await self.registry.refresh()
+        self.assertTrue(self.registry.is_paused(a, "39333"))
+        self.assertFalse(self.registry.is_paused(a + 1, "39333"))
+        async with self.registry.pool.acquire() as conn:
+            self.assertEqual([p["numero"] for p in await tenants.paused(conn, a)], ["39333"])
+            self.assertTrue(await tenants.resume(conn, a, "39333"))
+            self.assertFalse(await tenants.resume(conn, a, "39333"))
+        await self.registry.refresh()
+        self.assertFalse(self.registry.is_paused(a, "39333"))
 
 
 if __name__ == "__main__":

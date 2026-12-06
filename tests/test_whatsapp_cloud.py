@@ -259,5 +259,128 @@ class TestCloudChannel(unittest.IsolatedAsyncioTestCase):
             await ch.deliver(out)
 
 
+def echo_payload(text="Ci penso io", to="39333", msg_id="wamid.e1", phone_id="123"):
+    return {"object": "whatsapp_business_account", "entry": [{"id": "WABA", "changes": [{
+        "field": "smb_message_echoes",
+        "value": {"messaging_product": "whatsapp",
+                  "metadata": {"display_phone_number": "390000", "phone_number_id": phone_id},
+                  "message_echoes": [{"from": "390000", "to": to, "id": msg_id, "timestamp": "1700000000",
+                                      "type": "text", "text": {"body": text}}]}}]}]}
+
+
+class TestCoexistenceParsing(unittest.TestCase):
+    def test_echoes(self):
+        self.assertEqual(whatsapp_cloud.parse_echoes(echo_payload(), {"123"}), [
+            {"id": "wamid.e1", "to": "39333", "text": "Ci penso io", "type": "text", "phone_number_id": "123"}])
+        self.assertEqual(whatsapp_cloud.parse_echoes(echo_payload(phone_id="999"), {"123"}), [])
+        # Gli echi non sono messaggi dei condomini
+        self.assertEqual(whatsapp_cloud.parse_webhook(echo_payload(), {"123"}), ([], []))
+
+    def test_account_updates(self):
+        body = {"object": "whatsapp_business_account", "entry": [{"id": "77", "changes": [{
+            "field": "account_update", "value": {"event": "PARTNER_REMOVED"}}]}]}
+        self.assertEqual(whatsapp_cloud.parse_account_updates(body), [{"waba_id": "77", "event": "PARTNER_REMOVED"}])
+
+    def test_token_only_needed_for_lines_without_their_own(self):
+        cloud = whatsapp_cloud.WhatsAppCloud(None, settings(access_token="", tokens={"123": "suo"}))
+        self.assertEqual(cloud.config_errors(), [])
+        self.assertEqual(cloud.token("123"), "suo")
+        cloud.config = settings(access_token="", tokens={}, phone_number_ids={"123"})
+        self.assertEqual(cloud.config_errors(), ["Token d'accesso mancante"])
+
+
+class TestCoexistenceWebhook(unittest.IsolatedAsyncioTestCase):
+    async def test_echo_goes_to_on_echo(self):
+        echoes = []
+
+        async def on_echo(e):
+            echoes.append(e)
+
+        cloud = whatsapp_cloud.WhatsAppCloud(mock.AsyncMock(), settings(), on_echo=on_echo)
+        async with TestClient(TestServer(cloud.build_app())) as client:
+            body = json.dumps(echo_payload()).encode()
+            r = await client.post("/whatsapp/webhook", data=body, headers={"X-Hub-Signature-256": sign(body)})
+            self.assertEqual(r.status, 200)
+        self.assertEqual([e["text"] for e in echoes], ["Ci penso io"])
+        cloud.on_message.assert_not_awaited()
+
+
+class TestLineTokens(unittest.IsolatedAsyncioTestCase):
+    async def test_each_line_uses_its_token(self):
+        seen = []
+
+        async def handler(request):
+            seen.append((request.path, request.headers.get("Authorization")))
+            return web.json_response({"messages": [{"id": "x"}]})
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", handler)
+        async with TestServer(app) as server:
+            cloud = whatsapp_cloud.WhatsAppCloud(None, settings(phone_number_ids={"123", "456"}, tokens={"456": "suo"}),
+                                                 graph_url=str(server.make_url("")))
+            await cloud.send("39333", "Ciao", "123")
+            await cloud.send("39333", "Ciao", "456")
+            await cloud.close()
+        self.assertEqual(seen, [("/v24.0/123/messages", "Bearer tok"), ("/v24.0/456/messages", "Bearer suo")])
+
+
+class FakePool:
+    def acquire(self):
+        pool = self
+
+        class Ctx:
+            async def __aenter__(self):
+                return pool
+
+            async def __aexit__(self, *exc):
+                return False
+        return Ctx()
+
+
+class TestPause(unittest.IsolatedAsyncioTestCase):
+    """Coesistenza: l'amministratore risponde dal telefono e il bot tace con quel condomino."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        consent = ConsentPolicy(ConsentStore(os.path.join(self.tmp.name, "c.json")), "notice")
+        t = tenant(1, phone_number_id="555", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333")
+        t.line_token, t.coexistence = "suo", True
+        reg = registry(t, WHATSAPP_PHONE_NUMBER_ID="123456", WHATSAPP_TYPING_INDICATOR="false")
+        reg.pool = FakePool()
+        self.ch = bot_whatsapp.WhatsAppChannel(FakeBus(), reg, consent)
+        self.ch.provider = "cloud"
+        self.ch.bridge = mock.Mock(send=mock.AsyncMock(), status={"state": "open"}, line_ready=lambda line: True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_echo_pauses_and_is_archived(self):
+        with mock.patch.object(bot_whatsapp.tenants, "pause", mock.AsyncMock(return_value=True)) as pause:
+            await self.ch.on_echo({"id": "wamid.e1", "to": "39333", "text": "Ci penso io", "type": "text",
+                                   "phone_number_id": "555"})
+            # Chat personale (numero non autorizzato): né pausa né archivio
+            await self.ch.on_echo({"id": "wamid.e2", "to": "39999", "text": "Ciao mamma", "type": "text",
+                                   "phone_number_id": "555"})
+        pause.assert_awaited_once()
+        self.assertTrue(self.ch.registry.is_paused(1, "39333"))
+        [m] = self.ch.bus.published
+        self.assertEqual((m.id, m.mode, m.text, m.user_id, m.chat_id),
+                         ("whatsapp:39333:wamid.e1", "echo", "Ci penso io", 1, "wa-39333"))
+
+    async def test_paused_conversation_is_only_recorded(self):
+        self.ch.registry.paused.add((1, "39333"))
+        await self.ch.on_bridge_message({"id": "wamid.1", "jid": "39333", "sender": "39333", "name": "M",
+                                         "text": "Grazie", "type": "text", "phone_number_id": "555"})
+        [m] = self.ch.bus.published
+        self.assertEqual((m.mode, m.text), ("record", "Grazie"))
+        self.ch.bridge.send.assert_not_awaited()  # neanche l'informativa del primo messaggio
+        out = Outbound(id="r", in_reply_to="i", reply_to="whatsapp:39333", chat_id="wa-39333", text="Ok", user_id=1)
+        with self.assertRaises(PermanentDeliveryError):
+            await self.ch.deliver(out)  # una risposta del bot già in coda non parte più
+        self.ch.registry.paused.clear()
+        await self.ch.deliver(out)
+        self.ch.bridge.send.assert_awaited_once_with("39333", "Ok", "555")
+
+
 if __name__ == "__main__":
     unittest.main()

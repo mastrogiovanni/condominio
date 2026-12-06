@@ -489,6 +489,49 @@ def build_app(dash: Dashboard) -> web.Application:
             log.warning("Archivio dei documenti non raggiungibile: %s", e)
             raise web.HTTPServiceUnavailable(text="archivio dei documenti non raggiungibile (Redis)")
 
+    # --- WhatsApp Business dell'amministratore (collegamento e bot in pausa) ------------------------
+
+    def whatsapp_ready() -> str | None:
+        """Perché il collegamento non si può fare, o None se si può."""
+        r = dash.registry
+        if not r.system_flag("WHATSAPP_ENABLED") or not r.whatsapp_cloud:
+            return "WhatsApp Business Platform non è attiva: chiedi a chi amministra il sistema."
+        if not (r.system.get("META_APP_ID") and r.system.get("META_ES_CONFIG_ID")) or not os.getenv("PUBLIC_HOST"):
+            return "Il collegamento del tuo numero non è ancora configurato: chiedi a chi amministra il sistema."
+        return None
+
+    async def whatsapp_api(request):
+        t = request[TENANT]
+        async with dash.db.acquire() as conn:
+            line = await tenants.get_line(conn, t.id)
+            paused = await tenants.paused(conn, t.id)
+        status = dash.get_status(t.id)
+        if inspect.isawaitable(status):
+            status = await status
+        return _json({"non_disponibile": whatsapp_ready(), "attivo": t.flag("WHATSAPP_ENABLED"),
+                      "linea": line and {"numero": line["numero"] or status.get("linea"),
+                                         "coesistenza": line["coesistenza"], "proprio": line["proprio"],
+                                         "collegata": line["collegata"], "stato": status.get("state")},
+                      "pausa": paused})
+
+    async def whatsapp_link(request):
+        reason = whatsapp_ready()
+        if reason:
+            return web.json_response({"error": reason}, status=409)
+        async with dash.db.acquire() as conn:
+            token = await tenants.create_link(conn, request[TENANT].id)
+        log.info("Link per collegare WhatsApp Business creato per l'amministratore %s", request[TENANT].id)
+        return _json({"url": f"https://{os.getenv('PUBLIC_HOST')}/whatsapp/collega?t={token}",
+                      "minuti": tenants.LINK_MINUTES})
+
+    async def whatsapp_resume(request):
+        numero = re.sub(r"\D", "", request.match_info["numero"])
+        async with dash.db.acquire() as conn:
+            if not await tenants.resume(conn, request[TENANT].id, numero):
+                raise web.HTTPNotFound(text="Conversazione non in pausa")
+        log.info("Bot riattivato con %s dall'amministratore %s", numero, request[TENANT].id)
+        return _json({"ok": True})
+
     async def documents_api(request):
         documents = dash.documents(request[TENANT])
         if documents is None:
@@ -552,6 +595,9 @@ def build_app(dash: Dashboard) -> web.Application:
     app.router.add_get("/api/chats/{chat}/conversation", chat_conversation_api)
     app.router.add_delete("/api/chats/{chat}/identity", delete_identity)
     app.router.add_delete("/api/chats/{chat}/messages", delete_messages)
+    app.router.add_get("/api/whatsapp", whatsapp_api)
+    app.router.add_post("/api/whatsapp/collega", whatsapp_link)
+    app.router.add_delete("/api/whatsapp/pausa/{numero}", whatsapp_resume)
     app.router.add_get("/api/documents", documents_api)
     app.router.add_get("/api/documents/{uuid}", document_api)
     app.router.add_get("/api/documents/{uuid}/originale", document_original)

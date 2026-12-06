@@ -7,8 +7,14 @@
   Il servizio invia solo risposte di servizio (testo libero) entro la finestra di 24 ore aperta
   dall'ultimo messaggio dell'utente: fuori finestra Meta risponde 131047 e la risposta si scarta.
 
-Un solo account Meta (token e App Secret dell'admin) con uno o più numeri: quello comune e quelli riservati
-a un amministratore. Ogni messaggio dice a quale numero è arrivato (phone_number_id); si risponde dallo stesso.
+Un'app Meta (App Secret dell'admin) con uno o più numeri: quello comune e quelli riservati a un amministratore.
+Ogni messaggio dice a quale numero è arrivato (phone_number_id); si risponde dallo stesso. Un numero collegato
+dall'amministratore con Embedded Signup (whatsapp_onboarding.py) ha il proprio token; gli altri usano quello
+dell'admin.
+
+Coesistenza (numero usato anche nell'app WhatsApp Business del telefono): i messaggi che l'amministratore
+scrive dal telefono arrivano come "smb_message_echoes" e vanno a `on_echo`; cronologia e rubrica
+sincronizzate ("history", "smb_app_state_sync") si confermano senza importarle.
 
 Gli eventi passati a `on_message` hanno la stessa forma di quelli del ponte Baileys
 ({"id", "jid", "sender", "name", "text"}) più "type" (tipo del messaggio WhatsApp).
@@ -97,6 +103,42 @@ def message_text(msg: dict) -> str | None:
     return None
 
 
+def _changes(payload: dict, field: str, phone_number_ids):
+    """(phone_number_id, value) di ogni modifica del campo `field` per i nostri numeri."""
+    if payload.get("object") != "whatsapp_business_account":
+        return
+    for entry in payload.get("entry") or []:
+        for change in entry.get("changes") or []:
+            if change.get("field") != field:
+                continue
+            value = change.get("value") or {}
+            phone_number_id = str((value.get("metadata") or {}).get("phone_number_id"))
+            if phone_number_id in phone_number_ids:
+                yield phone_number_id, value
+
+
+def parse_echoes(payload: dict, phone_number_ids) -> list[dict]:
+    """Messaggi scritti dall'amministratore con l'app WhatsApp Business (coesistenza)."""
+    echoes = []
+    for phone_number_id, value in _changes(payload, "smb_message_echoes", phone_number_ids):
+        for msg in value.get("message_echoes") or []:
+            to = re.sub(r"\D", "", str(msg.get("to") or ""))
+            if not to or not msg.get("id"):
+                continue
+            echoes.append({"id": msg["id"], "to": to, "text": message_text(msg), "type": msg.get("type"),
+                           "phone_number_id": phone_number_id})
+    return echoes
+
+
+def parse_account_updates(payload: dict) -> list[dict]:
+    """Eventi dell'account (es. PARTNER_REMOVED: l'amministratore ha scollegato il numero dall'app)."""
+    if payload.get("object") != "whatsapp_business_account":
+        return []
+    return [{"waba_id": str(entry.get("id")), **(change.get("value") or {})}
+            for entry in payload.get("entry") or [] for change in entry.get("changes") or []
+            if change.get("field") == "account_update"]
+
+
 def parse_webhook(payload: dict, phone_number_ids) -> tuple[list[dict], list[dict]]:
     """Messaggi ricevuti e notifiche di stato destinati ai nostri numeri (gli altri si ignorano)."""
     messages, statuses = [], []
@@ -132,10 +174,13 @@ class WhatsAppCloud:
     """Webhook e client della Cloud API, con la stessa interfaccia del ponte (status, run, send, close)."""
 
     def __init__(self, on_message, config, *, port: int = 8082, path: str = "/whatsapp/webhook",
-                 graph_url: str = GRAPH_URL):
+                 graph_url: str = GRAPH_URL, on_echo=None, routes=None):
         """`config()` restituisce le impostazioni di adesso: access_token, app_secret, verify_token,
-        api_version, phone_number_ids (insieme delle linee)."""
+        api_version, phone_number_ids (insieme delle linee), tokens (token dei numeri che ne hanno uno).
+        `routes(app)` aggiunge altre pagine allo stesso server (collegamento di WhatsApp Business)."""
         self.on_message = on_message
+        self.on_echo = on_echo
+        self.routes = routes
         self.config = config
         self.port = port
         self.path = path
@@ -151,8 +196,11 @@ class WhatsAppCloud:
     def config_errors(self) -> list[str]:
         c = self.config()
         missing = [label for label, key in (
-            ("Token d'accesso", "access_token"), ("Phone number ID", "phone_number_ids"),
-            ("App Secret", "app_secret"), ("Verify token", "verify_token")) if not c.get(key)]
+            ("Phone number ID", "phone_number_ids"), ("App Secret", "app_secret"),
+            ("Verify token", "verify_token")) if not c.get(key)]
+        tokens = c.get("tokens") or {}
+        if not c.get("access_token") and any(i not in tokens for i in c.get("phone_number_ids") or ()):
+            missing.insert(0, "Token d'accesso")
         return [f"{label} mancante" for label in missing]
 
     def changed(self) -> None:
@@ -169,6 +217,8 @@ class WhatsAppCloud:
         app.router.add_get(self.path, self.handle_verify)
         app.router.add_post(self.path, self.handle_notification)
         app.router.add_get("/healthz", lambda _r: web.Response(text="ok"))
+        if self.routes is not None:
+            self.routes(app)
         return app
 
     async def handle_verify(self, request: web.Request) -> web.Response:
@@ -192,6 +242,13 @@ class WhatsAppCloud:
         except json.JSONDecodeError:
             return web.Response(status=400, text="JSON non valido")
         messages, statuses = parse_webhook(payload, config["phone_number_ids"])
+        echoes = parse_echoes(payload, config["phone_number_ids"])
+        for update in parse_account_updates(payload):
+            if update.get("event") in ("PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "ACCOUNT_DISCONNECTED"):
+                log.warning("Account WhatsApp %s scollegato (%s): %s", update.get("waba_id"), update.get("event"),
+                            update.get("disconnection_info") or "")
+            else:
+                log.info("Account WhatsApp %s: %s", update.get("waba_id"), update.get("event"))
         for st in statuses:
             if st.get("status") == "failed":
                 errors = "; ".join(f"{e.get('code')} {e.get('title')}" for e in st.get("errors") or [])
@@ -200,6 +257,9 @@ class WhatsAppCloud:
         try:
             for event in messages:
                 await self.on_message(event)
+            for echo in echoes:
+                if self.on_echo is not None:
+                    await self.on_echo(echo)
         except Exception:  # noqa: BLE001
             # Non 200: Meta ripeterà la notifica; i messaggi già in coda vengono scartati come doppioni
             log.exception("Notifica WhatsApp non elaborata: Meta la ripeterà")
@@ -214,12 +274,19 @@ class WhatsAppCloud:
                 timeout=aiohttp.ClientTimeout(total=30))
         return self._session
 
-    async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def token(self, line: str | None) -> str:
+        """Token del numero: il suo, se collegato dall'amministratore, altrimenti quello dell'admin."""
+        config = self.config()
+        return (config.get("tokens") or {}).get(line or "") or config.get("access_token") or ""
+
+    async def _request(self, method: str, path: str, payload: dict | None = None, *, line: str | None = None,
+                       token: str | None = None) -> dict:
         config = self.config()
         url = f"{self.graph_url}/{config.get("api_version") or DEFAULT_API_VERSION}/{path}"
+        bearer = token if token is not None else self.token(line)
         try:
             async with self._http().request(
-                    method, url, json=payload, headers={"Authorization": f"Bearer {config.get('access_token')}"}) as resp:
+                    method, url, json=payload, headers={"Authorization": f"Bearer {bearer}"}) as resp:
                 try:
                     data = await resp.json(content_type=None)
                 except (json.JSONDecodeError, aiohttp.ContentTypeError):
@@ -242,7 +309,8 @@ class WhatsAppCloud:
         for pid in ids:
             before = self.lines[pid]["state"]
             try:
-                info = await self._request("GET", f"{pid}?fields=display_phone_number,verified_name,quality_rating")
+                info = await self._request("GET", f"{pid}?fields=display_phone_number,verified_name,quality_rating",
+                                           line=pid)
             except CloudApiError as e:
                 if before != "error":
                     log.error("WhatsApp Cloud API: numero %s non verificato: %s", pid, e)
@@ -268,14 +336,14 @@ class WhatsAppCloud:
                 "to": to,
                 "type": "text",
                 "text": {"body": part, "preview_url": False},
-            })
+            }, line=line)
 
     async def mark_read(self, message_id: str, line: str, typing: bool = True) -> None:
         """Spunte blu e, se richiesto, "sta scrivendo" (sparisce alla risposta o dopo 25 s)."""
         payload = {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
         if typing:
             payload["typing_indicator"] = {"type": "text"}
-        await self._request("POST", f"{line}/messages", payload)
+        await self._request("POST", f"{line}/messages", payload, line=line)
 
     # --- Ciclo di vita ---------------------------------------------------------
 
