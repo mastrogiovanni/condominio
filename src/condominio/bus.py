@@ -107,6 +107,9 @@ class Inbound:
     allowed: bool = True
     notify_blocked: bool = False       # ai non autorizzati si risponde con un avviso (Telegram) o si tace
     received_at: str = field(default_factory=_now)
+    # "reply": il bot risponde. Senza risposta, solo per l'archivio della conversazione (WhatsApp in coesistenza):
+    # "record" = scritto dal condomino mentre il bot è in pausa, "echo" = scritto dall'amministratore dal telefono
+    mode: str = "reply"
 
     @property
     def source(self) -> str:

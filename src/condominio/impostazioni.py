@@ -101,10 +101,11 @@ SISTEMA_SECTIONS = [
               ["baileys", "Collegamento con QR", "Non ufficiale: si inquadra un QR come per WhatsApp Web. "
                                                  "WhatsApp può sospendere il numero."],
           ]},
-         {"key": "WHATSAPP_ACCESS_TOKEN", "label": "Token d'accesso permanente", "type": "secret", "required": True,
+         {"key": "WHATSAPP_ACCESS_TOKEN", "label": "Token d'accesso permanente", "type": "secret",
           "show_if": {"WHATSAPP_PROVIDER": "cloud"},
           "help": "Token di un utente di sistema con il permesso whatsapp_business_messaging "
-                  "(Business Manager → Utenti di sistema)."},
+                  "(Business Manager → Utenti di sistema). Serve per il numero comune e per quelli assegnati a "
+                  "mano; i numeri collegati dagli amministratori hanno il proprio."},
          {"key": "WHATSAPP_PHONE_NUMBER_ID", "label": "Phone number ID comune", "type": "text",
           "show_if": {"WHATSAPP_PROVIDER": "cloud"}, "pattern": r"^\d{6,20}$",
           "pattern_msg": "Solo cifre: è l'ID del numero, non il numero di telefono",
@@ -119,6 +120,14 @@ SISTEMA_SECTIONS = [
           "help": "Una stringa casuale a tua scelta: genera e poi copiala nel portale Meta insieme all'URL qui sotto."},
          {"key": "whatsapp.webhook", "type": "info", "label": "URL del webhook (da inserire nel portale Meta)",
           "template": "https://{PUBLIC_HOST}/whatsapp/webhook", "show_if": {"WHATSAPP_PROVIDER": "cloud"}},
+         {"key": "META_APP_ID", "label": "App ID (Tech Provider)", "type": "text", "advanced": True,
+          "show_if": {"WHATSAPP_PROVIDER": "cloud"}, "pattern": r"^\d{6,20}$", "pattern_msg": "Solo cifre",
+          "help": "Per far collegare a ogni amministratore il proprio WhatsApp Business (anche quello già "
+                  "nell'app del telefono) con Embedded Signup. È l'ID in alto nel pannello dell'app Meta."},
+         {"key": "META_ES_CONFIG_ID", "label": "ID configurazione Embedded Signup", "type": "text", "advanced": True,
+          "show_if": {"WHATSAPP_PROVIDER": "cloud"}, "pattern": r"^\d{6,20}$", "pattern_msg": "Solo cifre",
+          "help": "Facebook Login for Business → Configurazioni → «WhatsApp Embedded Signup». Nel portale "
+                  "aggiungi anche il dominio pubblico di questo sistema ai domini consentiti."},
          {"key": "whatsapp.qr", "type": "info", "label": "Dopo l'avvio",
           "text": "Collega il numero inquadrando il QR nella pagina Stato e QR di questa interfaccia.",
           "show_if": {"WHATSAPP_PROVIDER": "baileys"}},

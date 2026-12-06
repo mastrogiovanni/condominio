@@ -197,7 +197,7 @@ window.CONFIG_PAGES = (function () {
         personName(p), p.updated,
         h('div', 'sub', [showBuilding && p.condominio, channels(p), plural(p.conversazioni, 'conversazione', 'conversazioni')].filter(Boolean).join(' · ')),
         u && h('div', 'snip' + (u.error ? ' err' : ''), u.error ? 'Nessuna risposta (errore)'
-          : (u.role === 'bot' ? 'Assistente: ' : '') + plainMarkdown(u.text).replace(/\s+/g, ' ')));
+          : (u.role === 'bot' ? 'Assistente: ' : u.role === 'admin' ? 'Tu: ' : '') + plainMarkdown(u.text).replace(/\s+/g, ' ')));
     }
     function listItems() {
       const f = fold(q.value);
@@ -245,13 +245,15 @@ window.CONFIG_PAGES = (function () {
       let day = null;
       for (const c of convs) {
         const start = c.started || (c.messages[0] && c.messages[0].timestamp);
-        nodes.push(h('div', 'pg-notice', `Nuova conversazione${multi && c.canale ? ' su ' + c.canale : ''}${start ? ' · ' + dateTime(start) : ''}`));
+        nodes.push(h('div', 'pg-notice', c.manuale
+          ? `Risposte dal telefono (assistente in pausa)${start ? ' · dal ' + dateTime(start) : ''}`
+          : `Nuova conversazione${multi && c.canale ? ' su ' + c.canale : ''}${start ? ' · ' + dateTime(start) : ''}`));
         for (const m of c.messages) {
           const d = m.timestamp ? dayLabel(m.timestamp) : null;
           if (d && d !== day) { nodes.push(h('div', 'pg-day', d)); day = d; }
           const box = h('div', `pg-msg ${m.role}${m.error ? ' error' : ''}`);
-          const text = m.error ? h('div', 'bubble', FAILED) : m.role === 'user' ? h('div', 'bubble', m.text) : md('div', 'bubble', m.text);
-          box.append(text, h('div', 'who', time(m.timestamp)));
+          const text = m.error ? h('div', 'bubble', FAILED) : m.role === 'bot' ? md('div', 'bubble', m.text) : h('div', 'bubble', m.text);
+          box.append(text, h('div', 'who', (m.role === 'admin' ? 'Tu, dal telefono · ' : '') + time(m.timestamp)));
           nodes.push(box);
         }
         if (c.chiusura) nodes.push(h('div', 'pg-notice', `Conversazione chiusa · ${closeLabel(c.chiusura.motivo)}`));
@@ -477,8 +479,85 @@ window.CONFIG_PAGES = (function () {
     return route;
   }
 
+  // --- WhatsApp Business: collegamento del numero e bot in pausa ------------------------------
+  function whatsapp(api, alive) {
+    const body = h('div', 'card-body');
+    api.page.replaceChildren(api.head('WhatsApp Business', 'Il tuo numero WhatsApp e le conversazioni in cui rispondi tu.'),
+      add(h('div', 'card'), body));
+    const button = (text, cls, onclick) => { const b = h('button', 'btn ' + cls, text); b.type = 'button'; b.addEventListener('click', onclick); return b; };
+    let last = null, link = null;
+
+    async function collega(b) {
+      b.disabled = true;
+      try {
+        link = await api.request('POST', 'api/whatsapp/collega');
+        window.open(link.url, '_blank', 'noopener');
+      } catch (e) { link = { error: e.message }; }
+      b.disabled = false;
+      last = null;
+      await refresh();
+    }
+    async function riattiva(numero, b) {
+      b.disabled = true;
+      try { await api.request('DELETE', 'api/whatsapp/pausa/' + encodeURIComponent(numero)); } catch (e) { b.disabled = false; api.toast(e.message, true); return; }
+      last = null;
+      await refresh();
+    }
+    function render(d) {
+      const nodes = [];
+      const l = d.linea;
+      if (l && l.proprio) {
+        nodes.push(h('h3', '', 'Numero collegato'),
+          h('p', '', `${l.numero || 'Numero'}${l.coesistenza ? ' · usato anche nell\'app WhatsApp Business del telefono' : ''}` +
+            (l.collegata ? ` · collegato il ${dateTime(l.collegata)}` : '')));
+        if (!d.attivo) nodes.push(h('p', 'pg-notice', 'WhatsApp è spento: attivalo in Canali → WhatsApp e scegli a quali numeri deve rispondere l\'assistente.'));
+      } else if (l) {
+        nodes.push(h('h3', '', 'Numero riservato'), h('p', '', `${l.numero || ''} · assegnato da chi amministra il sistema.`));
+      } else {
+        nodes.push(h('h3', '', 'Collega il tuo WhatsApp Business'),
+          h('p', '', 'L\'assistente risponderà dal numero del tuo studio. Puoi continuare a usare l\'app WhatsApp Business sul telefono: vedrai anche le sue risposte.'));
+      }
+      if (d.non_disponibile) nodes.push(h('p', 'pg-notice', d.non_disponibile));
+      else {
+        nodes.push(add(h('div', 'pg-actions'), button(l && l.proprio ? 'Collega di nuovo o cambia numero' : 'Collega WhatsApp Business', 'btn-primary', (e) => collega(e.target))));
+        if (link && link.url) {
+          const a = h('a', '', 'apri il collegamento');
+          a.href = link.url; a.target = '_blank'; a.rel = 'noopener';
+          nodes.push(add(h('p', 'pg-notice'), `Si è aperta una nuova scheda (se non la vedi, `, a, `). Il link vale ${link.minuti} minuti e una volta sola.`));
+        } else if (link && link.error) nodes.push(h('p', 'pg-notice', link.error));
+      }
+      nodes.push(h('h3', '', 'Conversazioni in cui rispondi tu'));
+      if (!d.pausa.length) nodes.push(h('p', '', 'Nessuna. Quando rispondi a un condomino dall\'app WhatsApp Business, l\'assistente smette di rispondergli finché non lo riattivi qui.'));
+      else {
+        const table = h('table', 'pg-table');
+        const head = table.createTHead().insertRow();
+        for (const t of ['Condomino', 'In pausa dal', '']) head.append(h('th', '', t));
+        const tb = table.createTBody();
+        for (const p of d.pausa) {
+          const r = tb.insertRow();
+          const cell = h('td');
+          cell.append(button('Riattiva l\'assistente', 'btn-light btn-sm', (e) => riattiva(p.numero, e.target)));
+          r.append(h('td', '', '+' + p.numero), h('td', '', dateTime(p.dal)), cell);
+        }
+        nodes.push(table);
+      }
+      body.replaceChildren(...nodes);
+    }
+    async function refresh() {
+      const d = await api.request('GET', 'api/whatsapp');
+      const key = JSON.stringify([d, link]);
+      if (!alive() || key === last) return;
+      last = key;
+      render(d);
+    }
+    refresh().catch((e) => { if (alive()) body.replaceChildren(h('div', 'pg-empty', e.message)); });
+    poll(alive, 10000, refresh);
+    return () => {};
+  }
+
   const group = 'Attività';
   return [
+    { id: 'whatsapp-business', group, title: 'WhatsApp Business', icon: 'whatsapp', render: whatsapp, text: 'Il tuo numero WhatsApp e le conversazioni in cui rispondi tu.' },
     { id: 'conversazioni', group, title: 'Conversazioni', icon: 'conversazioni', render: conversazioni, text: 'Ogni chat, come la vede il condomino.' },
     { id: 'condomini', group, title: 'Per condominio', icon: 'cedhouse', render: condomini, text: 'Le conversazioni per condominio e per condomino.' },
     { id: 'documenti', group, title: 'Documenti', icon: 'documenti', render: documenti, text: 'I documenti scaricati dal portale.' },

@@ -45,7 +45,8 @@ CREATE INDEX IF NOT EXISTS messages_user ON messages (user_id, received_at DESC)
 """
 
 # Stati in cui la risposta è già decisa: un messaggio riconsegnato non va più elaborato
-FINAL = frozenset({"answered", "error", "blocked", "rate_limited", "rejected"})
+# ("paused": scritto mentre il bot è in pausa, "manual": scritto dall'amministratore dal telefono; senza risposta)
+FINAL = frozenset({"answered", "error", "blocked", "rate_limited", "rejected", "paused", "manual"})
 
 CONNECT_DELAY = 2
 

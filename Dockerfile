@@ -71,7 +71,7 @@ FROM base AS whatsapp
 COPY whatsapp-bridge/package.json whatsapp-bridge/package-lock.json whatsapp-bridge/
 RUN cd whatsapp-bridge && npm ci --omit=dev
 COPY whatsapp-bridge/bridge.js whatsapp-bridge/
-COPY src/condominio/channel.py src/condominio/whatsapp.py src/condominio/whatsapp_cloud.py src/condominio/whatsapp_consent.py src/condominio/bot_whatsapp.py src/condominio/
+COPY src/condominio/channel.py src/condominio/whatsapp.py src/condominio/whatsapp_cloud.py src/condominio/whatsapp_consent.py src/condominio/whatsapp_onboarding.py src/condominio/bot_whatsapp.py src/condominio/
 RUN mkdir -p /data/whatsapp-auth && chown -R node:node /data
 ENV WHATSAPP_AUTH_DIR=/data/whatsapp-auth \
     WHATSAPP_WEBHOOK_PORT=8082

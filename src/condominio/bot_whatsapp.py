@@ -12,6 +12,11 @@ la linea a cui è arrivato e il numero di chi scrive (tenants.Registry.whatsapp_
 Il bot invia solo risposte di servizio (a un messaggio del condomino). Opt-in e opt-out
 (STOP/AVVIA) sono gestiti da whatsapp_consent.py.
 
+Numero in coesistenza con l'app WhatsApp Business dell'amministratore (collegato da lui con Embedded Signup,
+whatsapp_onboarding.py): quando l'amministratore scrive dal telefono a un condomino, il bot si mette in pausa
+con quel condomino (tenants.pause) finché lui non lo riattiva dal pannello. I messaggi di entrambi, in pausa,
+vanno comunque in coda con mode "record"/"echo": il core li archivia senza rispondere.
+
 Baileys non ripropone un messaggio già ricevuto, quindi la pubblicazione in coda viene ritentata
 finché NATS non risponde (Channel.submit_until_done); la Cloud API invece ripete la notifica se il
 webhook non risponde 200, quindi basta un tentativo. L'id "whatsapp:<jid>:<id del messaggio>" è
@@ -29,6 +34,7 @@ setup_logging()
 
 from condominio.bus import Bus, Inbound, Outbound, make_reply_to  # noqa: E402
 from condominio.channel import Channel, NotReady, PermanentDeliveryError, run_channel  # noqa: E402
+from condominio import tenants  # noqa: E402
 from condominio.tenants import Registry  # noqa: E402
 from condominio.whatsapp_consent import ConsentPolicy, ConsentStore  # noqa: E402
 
@@ -71,16 +77,20 @@ def to_whatsapp_markdown(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
 
 
-def make_cloud(on_message, registry: Registry):
+def make_cloud(on_message, registry: Registry, on_echo=None):
     from condominio.whatsapp_cloud import WhatsAppCloud
+    from condominio.whatsapp_onboarding import Onboarding
 
     def config() -> dict:
         get = registry.system.get
         return {"access_token": get("WHATSAPP_ACCESS_TOKEN"), "app_secret": get("WHATSAPP_APP_SECRET"),
                 "verify_token": get("WHATSAPP_VERIFY_TOKEN"), "api_version": get("WHATSAPP_API_VERSION"),
-                "phone_number_ids": registry.whatsapp_lines()}
+                "phone_number_ids": registry.whatsapp_lines(), "tokens": registry.whatsapp_tokens(),
+                "meta_app_id": get("META_APP_ID"), "meta_config_id": get("META_ES_CONFIG_ID")}
 
-    return WhatsAppCloud(on_message, config, port=int(os.getenv("WHATSAPP_WEBHOOK_PORT", "8082")))
+    cloud = WhatsAppCloud(on_message, config, port=int(os.getenv("WHATSAPP_WEBHOOK_PORT", "8082")), on_echo=on_echo)
+    cloud.routes = Onboarding(registry, config, on_linked=cloud.changed).routes
+    return cloud
 
 
 def make_baileys(on_message, bridge_dir: str = BRIDGE_DIR, auth_dir: str = WHATSAPP_AUTH_DIR):
@@ -128,7 +138,7 @@ class WhatsAppChannel(Channel):
         if wanted:
             log.info("Collegamento WhatsApp: %s", wanted)
             self.provider = wanted
-            self.bridge = make_cloud(self.on_bridge_message, self.registry) if wanted == "cloud" \
+            self.bridge = make_cloud(self.on_bridge_message, self.registry, self.on_echo) if wanted == "cloud" \
                 else make_baileys(self.on_bridge_message)
             self._bridge_task = asyncio.create_task(self.bridge.run())
             self._bridge_task.add_done_callback(self._bridge_ended)
@@ -168,9 +178,32 @@ class WhatsAppChannel(Channel):
         except Exception as e:  # noqa: BLE001 - solo cortesia
             log.debug("Conferma di lettura non inviata: %s", e)
 
+    async def on_echo(self, echo: dict):
+        """Messaggio scritto dall'amministratore con l'app WhatsApp Business: il bot si mette in pausa con
+        quel condomino e il messaggio va nell'archivio. Le chat personali (numeri non autorizzati) si ignorano."""
+        numero = echo["to"]
+        tenant, allowed = self.registry.whatsapp_route(numero, echo.get("phone_number_id"))
+        if tenant is None or not allowed or not self.registry.whatsapp_tenant(echo.get("phone_number_id")):
+            return
+        if not self.registry.is_paused(tenant.id, numero):
+            async with self.registry.pool.acquire() as conn:
+                await tenants.pause(conn, tenant.id, numero)
+            self.registry.paused.add((tenant.id, numero))  # subito, senza attendere la notifica del database
+            log.info("Bot in pausa con %s: ha risposto l'amministratore %s dal telefono", numero, tenant.id)
+        if echo.get("text"):
+            await self.submit(Inbound(
+                id=f"whatsapp:{numero}:{echo['id']}", reply_to=make_reply_to("whatsapp", numero),
+                chat_id=chat_key(numero), text=echo["text"], sender=numero, user_id=tenant.id, mode="echo"))
+
     async def on_bridge_message(self, event: dict):
         inbound = to_inbound(event, self.registry)
         line = event.get("phone_number_id") or ""
+        if inbound.allowed and self.registry.is_paused(inbound.user_id, inbound.sender):
+            # Risponde l'amministratore: niente consenso, spunte né risposte; il testo va solo nell'archivio
+            if inbound.text:
+                inbound.mode = "record"
+                await self.submit(inbound)
+            return
         if not inbound.allowed:
             log.warning("Messaggio da numero non autorizzato: %s", inbound.sender)
         else:
@@ -212,6 +245,8 @@ class WhatsAppChannel(Channel):
             raise PermanentDeliveryError("WhatsApp spento per questo amministratore")
         if self.consent.stopped(consent_key(tenant.id, out.address.split("@")[0])):
             raise PermanentDeliveryError("l'utente ha scritto STOP")
+        if self.registry.is_paused(tenant.id, out.address.split("@")[0]):
+            raise PermanentDeliveryError("bot in pausa: risponde l'amministratore dal telefono")
         line = self.line(tenant.id)
         if self.provider == "cloud" and not self.bridge.line_ready(line):
             raise NotReady(f"numero WhatsApp {line or '(non impostato)'} non pronto")
@@ -223,6 +258,9 @@ class WhatsAppChannel(Channel):
             raise
 
     async def on_event(self, event: dict):
+        number = event.get("reply_to", "").partition(":")[2].split("@")[0]
+        if self.registry.is_paused(event.get("user_id"), number):
+            return
         if event.get("type") == "wait" and event.get("text") and self.ready():
             try:
                 await self.bridge.send(event["reply_to"].partition(":")[2], event["text"], self.line(event.get("user_id")))
@@ -232,7 +270,8 @@ class WhatsAppChannel(Channel):
 
 KEYS = {"WHATSAPP_ENABLED", "WHATSAPP_ALLOWED_SENDERS", "WHATSAPP_PROVIDER", "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN", "WHATSAPP_API_VERSION",
-        "WHATSAPP_TYPING_INDICATOR", "WHATSAPP_OPTIN", "WHATSAPP_OPTIN_NOTICE", "WHATSAPP_OPTIN_REQUEST"}
+        "WHATSAPP_TYPING_INDICATOR", "WHATSAPP_OPTIN", "WHATSAPP_OPTIN_NOTICE", "WHATSAPP_OPTIN_REQUEST",
+        "META_APP_ID", "META_ES_CONFIG_ID"}
 
 
 def main():
