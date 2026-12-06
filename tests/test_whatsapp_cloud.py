@@ -382,5 +382,47 @@ class TestPause(unittest.IsolatedAsyncioTestCase):
         self.ch.bridge.send.assert_awaited_once_with("39333", "Ok", "555")
 
 
+class TestConnectionCheck(unittest.IsolatedAsyncioTestCase):
+    """«Prova il collegamento» dell'admin: numero comune oppure app del Tech Provider."""
+
+    async def run_with(self, values, replies):
+        from condominio import impostazioni
+        calls = []
+
+        async def fake_get(url, headers=None):
+            calls.append(url)
+            for key, reply in replies.items():
+                if key in url:
+                    return reply
+            return 404, {}
+        with mock.patch.object(impostazioni, "_get_json", fake_get):
+            return await impostazioni.run_test("whatsapp", {"WHATSAPP_PROVIDER": "cloud", **values}), calls
+
+    async def test_tech_provider_app(self):
+        fields = [{"name": f} for f in ("messages", "account_update", "history", "smb_app_state_sync")]
+        replies = {"oauth/access_token": (200, {"access_token": "app|tok"}), "/1837?fields": (200, {"name": "Assistente H24"}),
+                   "/1837/subscriptions": (200, {"data": [{"object": "whatsapp_business_account", "active": True,
+                                                            "callback_url": "https://x/whatsapp/webhook", "fields": fields}]})}
+        result, calls = await self.run_with({"META_APP_ID": "1837", "WHATSAPP_APP_SECRET": "s"}, replies)
+        self.assertTrue(result["ok"])
+        self.assertIn("«Assistente H24» valida", result["message"])
+        self.assertIn("mancano i campi smb_message_echoes", result["message"])
+        self.assertIn("manca l'ID configurazione", result["message"])
+        self.assertEqual(len(calls), 3)  # niente numero comune da provare
+
+    async def test_bad_secret_and_nothing_configured(self):
+        result, _ = await self.run_with({"META_APP_ID": "1837", "WHATSAPP_APP_SECRET": "s"},
+                                        {"oauth/access_token": (400, {"error": {"message": "Error validating client secret."}})})
+        self.assertEqual(result, {"ok": False, "message": "App ID o App Secret non validi: Error validating client secret."})
+        result, _ = await self.run_with({}, {})
+        self.assertFalse(result["ok"])
+        self.assertIn("App ID e App Secret", result["message"])
+
+    async def test_common_number(self):
+        result, _ = await self.run_with({"WHATSAPP_ACCESS_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "123"},
+                                        {"/123?fields": (200, {"display_phone_number": "+39 02", "verified_name": "Studio"})})
+        self.assertEqual(result, {"ok": True, "message": "Numero comune +39 02 «Studio» (qualità: n.d.)."})
+
+
 if __name__ == "__main__":
     unittest.main()

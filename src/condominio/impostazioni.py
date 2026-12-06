@@ -518,20 +518,71 @@ async def test_telegram(v: dict) -> str:
     return f"Collegato al bot @{bot.get('username')} ({bot.get('first_name')})."
 
 
+GRAPH = "https://graph.facebook.com"
+# Campi webhook che servono al numero dell'amministratore in coesistenza (docs/WHATSAPP.md)
+COEXISTENCE_FIELDS = ("messages", "account_update", "history", "smb_app_state_sync", "smb_message_echoes")
+
+
+def _meta_error(data: dict, status: int) -> str:
+    return ((data.get("error") or {}).get("message") or f"Meta ha risposto {status}").rstrip(".")
+
+
+async def _test_common_number(v: dict, version: str) -> str:
+    token, pid = v.get("WHATSAPP_ACCESS_TOKEN", ""), v.get("WHATSAPP_PHONE_NUMBER_ID", "")
+    status, data = await _get_json(
+        f"{GRAPH}/{version}/{pid}?fields=display_phone_number,verified_name,quality_rating",
+        {"Authorization": f"Bearer {token}"})
+    if status != 200:
+        raise TestFailed(f"Numero comune: {_meta_error(data, status)}.")
+    return f"Numero comune {data.get('display_phone_number')} «{data.get('verified_name')}» " \
+           f"(qualità: {data.get('quality_rating', 'n.d.')})."
+
+
+async def _test_app(v: dict, version: str) -> str:
+    """App del Tech Provider: App ID e App Secret validi, webhook con i campi della coesistenza."""
+    app_id, secret = v.get("META_APP_ID", ""), v.get("WHATSAPP_APP_SECRET", "")
+    status, data = await _get_json(f"{GRAPH}/{version}/oauth/access_token?client_id={app_id}"
+                                   f"&client_secret={secret}&grant_type=client_credentials")
+    token = data.get("access_token")
+    if status != 200 or not token:
+        raise TestFailed(f"App ID o App Secret non validi: {_meta_error(data, status)}.")
+    auth = {"Authorization": f"Bearer {token}"}
+    status, app = await _get_json(f"{GRAPH}/{version}/{app_id}?fields=name", auth)
+    if status != 200:
+        raise TestFailed(f"App {app_id}: {_meta_error(app, status)}.")
+    parts = [f"App «{app.get('name')}» valida"]
+    status, subs = await _get_json(f"{GRAPH}/{version}/{app_id}/subscriptions", auth)
+    wa = next((s for s in subs.get("data") or [] if s.get("object") == "whatsapp_business_account"), None)
+    if status != 200:
+        parts.append(f"webhook non letto ({_meta_error(subs, status)})")
+    elif wa is None or not wa.get("active", True):
+        parts.append("webhook WhatsApp NON configurato sull'app")
+    else:
+        fields = {f.get("name") if isinstance(f, dict) else f for f in wa.get("fields") or []}
+        missing = [f for f in COEXISTENCE_FIELDS if f not in fields]
+        parts.append(f"webhook {wa.get('callback_url')}" + (f", mancano i campi {', '.join(missing)}" if missing else
+                                                             ", campi della coesistenza attivi"))
+    if not v.get("META_ES_CONFIG_ID"):
+        parts.append("manca l'ID configurazione Embedded Signup: gli amministratori non possono ancora collegare "
+                     "il proprio numero")
+    return "; ".join(parts) + "."
+
+
 async def test_whatsapp(v: dict) -> str:
     if v.get("WHATSAPP_PROVIDER") != "cloud":
         raise TestFailed("La prova vale solo per la WhatsApp Business Platform: con il QR il collegamento si fa dopo l'avvio.")
-    token, pid = v.get("WHATSAPP_ACCESS_TOKEN", ""), v.get("WHATSAPP_PHONE_NUMBER_ID", "")
-    if not token or not re.fullmatch(r"\d+", pid):
-        raise TestFailed("Servono il token d'accesso e il Phone number ID.")
     version = v.get("WHATSAPP_API_VERSION") or "v24.0"
-    status, data = await _get_json(
-        f"https://graph.facebook.com/{version}/{pid}?fields=display_phone_number,verified_name,quality_rating",
-        {"Authorization": f"Bearer {token}"})
-    if status != 200:
-        err = (data.get("error") or {}).get("message") or f"Meta ha risposto {status}"
-        raise TestFailed(f"{err}.")
-    return f"Numero {data.get('display_phone_number')} «{data.get('verified_name')}» (qualità: {data.get('quality_rating', 'n.d.')})."
+    common = bool(v.get("WHATSAPP_ACCESS_TOKEN")) and bool(re.fullmatch(r"\d+", v.get("WHATSAPP_PHONE_NUMBER_ID", "")))
+    app = bool(v.get("META_APP_ID")) and bool(v.get("WHATSAPP_APP_SECRET"))
+    if not common and not app:
+        raise TestFailed("Servono il token d'accesso e il Phone number ID del numero comune, oppure (numeri collegati "
+                         "dagli amministratori) App ID e App Secret dell'app Meta.")
+    results = []
+    if app:
+        results.append(await _test_app(v, version))
+    if common:
+        results.append(await _test_common_number(v, version))
+    return " ".join(results)
 
 
 # Eseguito con il Python dei server MCP; credenziali dall'ambiente, risultato in JSON su stdout
