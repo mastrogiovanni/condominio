@@ -50,6 +50,20 @@ class FakeBus:
 
 
 class TestParsing(unittest.TestCase):
+    def test_foreign_failures(self):
+        """Gli invii falliti dei numeri non nostri (numero di prova di Meta) si registrano con il motivo."""
+        st = {"id": "wamid.X", "status": "failed", "recipient_id": "39349",
+              "errors": [{"code": 131026, "title": "Message undeliverable",
+                          "error_data": {"details": "Recipient has not accepted our new Terms"}}]}
+        p = {"object": "whatsapp_business_account", "entry": [{"changes": [{"field": "messages", "value": {
+            "metadata": {"phone_number_id": "999"}, "statuses": [st, {**st, "status": "sent"}]}}]}]}
+        [f] = whatsapp_cloud.foreign_failures(p, {"123"})
+        self.assertEqual(f["phone_number_id"], "999")
+        self.assertEqual(whatsapp_cloud.describe_errors(f),
+                         "131026 Message undeliverable (Recipient has not accepted our new Terms)")
+        self.assertEqual(whatsapp_cloud.foreign_failures(p, {"999"}), [])
+        self.assertEqual(whatsapp_cloud.describe_errors({}), "motivo non indicato")
+
     def test_parse_webhook(self):
         [msg], statuses = whatsapp_cloud.parse_webhook(payload(), {"123"})
         self.assertEqual(msg, {"id": "wamid.1", "jid": "393331234567", "sender": "393331234567",
