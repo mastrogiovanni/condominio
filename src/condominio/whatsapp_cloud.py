@@ -170,6 +170,36 @@ def parse_webhook(payload: dict, phone_number_ids) -> tuple[list[dict], list[dic
     return messages, statuses
 
 
+def foreign_failures(payload: dict, phone_number_ids) -> list[dict]:
+    """Invii falliti da numeri che non sono nostre linee (es. il numero di prova di Meta nella
+    pagina «Configurazione dell'API»): non li gestiamo, ma il motivo serve per capire cosa non va."""
+    failed = []
+    if payload.get("object") != "whatsapp_business_account":
+        return failed
+    for entry in payload.get("entry") or []:
+        for change in entry.get("changes") or []:
+            if change.get("field") != "messages":
+                continue
+            value = change.get("value") or {}
+            phone_number_id = str((value.get("metadata") or {}).get("phone_number_id"))
+            if phone_number_id in phone_number_ids:
+                continue
+            for st in value.get("statuses") or []:
+                if st.get("status") == "failed":
+                    failed.append({**st, "phone_number_id": phone_number_id})
+    return failed
+
+
+def describe_errors(status: dict) -> str:
+    """Codice, titolo e dettaglio degli errori di una notifica di stato di Meta."""
+    parts = []
+    for e in status.get("errors") or []:
+        detail = (e.get("error_data") or {}).get("details") or e.get("message")
+        parts.append(" ".join(str(x) for x in (e.get("code"), e.get("title")) if x)
+                     + (f" ({detail})" if detail and detail != e.get("title") else ""))
+    return "; ".join(parts) or "motivo non indicato"
+
+
 class WhatsAppCloud:
     """Webhook e client della Cloud API, con la stessa interfaccia del ponte (status, run, send, close)."""
 
@@ -251,9 +281,11 @@ class WhatsAppCloud:
                 log.info("Account WhatsApp %s: %s", update.get("waba_id"), update.get("event"))
         for st in statuses:
             if st.get("status") == "failed":
-                errors = "; ".join(f"{e.get('code')} {e.get('title')}" for e in st.get("errors") or [])
                 log.error("Messaggio WhatsApp %s non consegnato a %s: %s", st.get("id"),
-                          st.get("recipient_id"), errors)
+                          st.get("recipient_id"), describe_errors(st))
+        for st in foreign_failures(payload, config["phone_number_ids"]):
+            log.warning("Invio non consegnato dal numero %s (non è una nostra linea) a %s: %s",
+                        st["phone_number_id"], st.get("recipient_id"), describe_errors(st))
         try:
             for event in messages:
                 await self.on_message(event)
