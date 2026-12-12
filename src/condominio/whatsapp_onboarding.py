@@ -114,6 +114,10 @@ class Onboarding:
         for scope in data.get("granular_scopes") or []:
             if scope.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
                 ids += [str(i) for i in scope.get("target_ids") or [] if str(i) not in ids]
+        if not ids:
+            log.error("Account WhatsApp non ricavabile dal token: %s", data.get("granular_scopes"))
+            raise OnboardingError("Meta non ha condiviso nessun account WhatsApp: la procedura si è chiusa prima "
+                                  "della scelta del numero. Contatta l'assistenza.")
         if len(ids) != 1:
             log.error("Account WhatsApp non ricavabile dal token: %s", data.get("granular_scopes"))
             raise OnboardingError("Non riesco a capire quale account WhatsApp hai collegato "
