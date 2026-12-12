@@ -7,7 +7,9 @@ portfolio e collega il numero, anche quello già usato nell'app WhatsApp Busines
 (coesistenza: inquadra il codice nell'app e accetta di condividere le chat).
 
 Alla fine la pagina manda al server il codice e gli ID ricevuti; il server, da server a server:
-1. scambia il codice con il token dell'integrazione (GET /oauth/access_token, con l'App Secret);
+1. scambia il codice con il token dell'integrazione (GET /oauth/access_token, con l'App Secret); se la
+   pagina non ha ricevuto da Meta l'ID dell'account WhatsApp (il messaggio della finestra di Meta a volte
+   non arriva), lo ricava dai permessi concessi al token (GET /debug_token, granular_scopes);
 2. legge il numero (ID, numero visualizzato, se è anche nell'app: is_on_biz_app);
 3. iscrive l'app all'account WhatsApp del cliente, con il webhook di questo server
    (POST /<waba>/subscribed_apps con override_callback_uri: un'app Meta serve più installazioni);
@@ -100,6 +102,21 @@ class Onboarding:
         except aiohttp.ClientError as e:
             raise OnboardingError(f"Meta non raggiungibile: {e}") from e
 
+    async def _waba_from_token(self, token: str) -> str:
+        """L'account WhatsApp a cui l'amministratore ha dato accesso al token, dai permessi concessi."""
+        c = self.config()
+        data = (await self._graph("GET", "debug_token", params={
+            "input_token": token, "access_token": f"{c['meta_app_id']}|{c['app_secret']}"})).get("data") or {}
+        ids = []
+        for scope in data.get("granular_scopes") or []:
+            if scope.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
+                ids += [str(i) for i in scope.get("target_ids") or [] if str(i) not in ids]
+        if len(ids) != 1:
+            log.error("Account WhatsApp non ricavabile dal token: %s", data.get("granular_scopes"))
+            raise OnboardingError("Non riesco a capire quale account WhatsApp hai collegato "
+                                  f"(ne risultano {len(ids)}): riprova scegliendone uno solo.")
+        return ids[0]
+
     async def onboard(self, user_id: int, code: str, waba_id: str, phone_number_id: str, event: str,
                       host: str) -> dict:
         """I passi dopo Embedded Signup (vedi la docstring del modulo). Restituisce il riepilogo."""
@@ -109,6 +126,8 @@ class Onboarding:
         token = data.get("access_token")
         if not token:
             raise OnboardingError("Meta non ha restituito il token dell'integrazione")
+        if not waba_id:  # la pagina non ha ricevuto i dati della sessione: li chiediamo al token
+            waba_id = await self._waba_from_token(token)
         if not phone_number_id:  # in coesistenza Embedded Signup può dare solo l'account
             numbers = (await self._graph("GET", f"{waba_id}/phone_numbers", token=token,
                                          params={"fields": "id"})).get("data") or []
@@ -182,10 +201,13 @@ class Onboarding:
         if user_id is None:
             return web.json_response({"error": "Link scaduto o già usato: generane uno nuovo dal pannello."},
                                      status=403)
-        if not code or not waba_id.isdigit() or (phone_number_id and not phone_number_id.isdigit()):
+        if not code or (waba_id and not waba_id.isdigit()) or (phone_number_id and not phone_number_id.isdigit()):
             return web.json_response({"error": "Collegamento incompleto: riprova."}, status=400)
         if self.missing():
             return web.json_response({"error": "Collegamento non configurato."}, status=503)
+        if not waba_id:
+            log.warning("Collegamento WhatsApp dell'amministratore %s senza i dati della sessione di Meta "
+                        "(evento: %s): ricavo l'account dal token", user_id, d.get("event") or "nessuno")
         try:
             result = await self.onboard(user_id, code, waba_id, phone_number_id, str(d.get("event") or ""),
                                         request.host)
@@ -261,7 +283,7 @@ finché non lo riattivi dal pannello.</p>
   'use strict';
   const S = JSON.parse(document.body.dataset.settings);
   const out = document.getElementById('out'), start = document.getElementById('start');
-  let session = null, code = null, sent = false;
+  let session = null, code = null, sent = false, waitTimer = null;
   function show(kind, text) { out.hidden = false; out.className = 'msg ' + kind; out.textContent = text; }
   window.fbAsyncInit = function () {
     FB.init({ appId: S.appId, autoLogAppEvents: true, xfbml: false, version: S.version });
@@ -269,21 +291,25 @@ finché non lo riattivi dal pannello.</p>
   };
   window.addEventListener('message', function (event) {
     if (!/(^|\\.)facebook\\.com$/.test(new URL(event.origin).hostname)) return;
-    let data;
-    try { data = JSON.parse(event.data); } catch (e) { return; }
+    let data = event.data;
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { return; } }
     if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') return;
     if (data.event === 'CANCEL') { show('err', 'Collegamento interrotto' + (data.data && data.data.current_step ? ' (' + data.data.current_step + ')' : '') + '. Puoi riprovare.'); start.disabled = false; return; }
     if (data.event === 'ERROR') { show('err', 'Meta ha segnalato un errore: ' + ((data.data && data.data.error_message) || 'sconosciuto') + '.'); start.disabled = false; return; }
-    session = { event: data.event, waba_id: data.data && data.data.waba_id, phone_number_id: data.data && data.data.phone_number_id };
-    send();
+    const info = data.data || {};
+    session = { event: data.event, waba_id: info.waba_id || (session && session.waba_id),
+                phone_number_id: info.phone_number_id || (session && session.phone_number_id) };
+    if (session.waba_id) send();
   });
-  async function send() {
-    if (sent || !code || !session || !session.waba_id) return;
-    sent = true;
+  // force: si manda il codice anche senza i dati della sessione (il server ricava l'account dal token)
+  async function send(force) {
+    if (sent || !code || (!force && !(session && session.waba_id))) return;
+    sent = true; clearTimeout(waitTimer);
+    const s = session || {};
     show('wait', 'Collegamento in corso: non chiudere la pagina…');
     try {
       const res = await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ t: S.token, code: code, waba_id: session.waba_id, phone_number_id: session.phone_number_id || '', event: session.event }) });
+        body: JSON.stringify({ t: S.token, code: code, waba_id: s.waba_id || '', phone_number_id: s.phone_number_id || '', event: s.event || '' }) });
       const d = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(d.error || ('Errore ' + res.status));
       let text = 'Fatto! Il numero ' + (d.numero || '') + (d.nome ? ' («' + d.nome + '»)' : '') + ' è collegato. ';
@@ -298,13 +324,14 @@ finché non lo riattivi dal pannello.</p>
     }
   }
   start.addEventListener('click', function () {
-    start.disabled = true; session = null; code = null; out.hidden = true;
+    start.disabled = true; session = null; code = null; out.hidden = true; clearTimeout(waitTimer);
     FB.login(function (response) {
       if (response.authResponse && response.authResponse.code) {
         code = response.authResponse.code;
-        if (!session) show('wait', 'Attendo i dati del numero da Meta…');
+        show('wait', 'Collegamento in corso: non chiudere la pagina…');
         send();
-        setTimeout(function () { if (!sent && code) { show('err', 'Meta non ha inviato i dati del numero: riprova.'); start.disabled = false; } }, 15000);
+        // il codice scade presto: se i dati del numero non arrivano subito si va avanti senza
+        waitTimer = setTimeout(function () { send(true); }, 3000);
       } else if (!session || !session.waba_id) {
         show('err', 'Accesso annullato. Puoi riprovare.');
         start.disabled = false;
