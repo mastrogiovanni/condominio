@@ -546,6 +546,9 @@ class WhatsAppBusinessTest(DbCase):
                                request.headers.get("Authorization")))
             path = request.path.split("/", 2)[2]
             if path == "oauth/access_token":
+                if request.query.get("redirect_uri", "").startswith("https://sbagliato"):
+                    return web.json_response({"error": {"message": "Error validating verification code",
+                                                        "code": 100, "error_subcode": 36008}}, status=400)
                 return web.json_response({"access_token": "token-cliente", "token_type": "bearer"})
             if path == "debug_token":
                 return web.json_response({"data": {"is_valid": True, "granular_scopes": [
@@ -649,16 +652,27 @@ class WhatsAppBusinessTest(DbCase):
         async with TestClient(TestServer(app)) as client:
             async with self.registry.pool.acquire() as conn:
                 token = await tenants.create_link(conn, a)
+            dialog = "https://staticxx.facebook.com/x/connect/xd_arbiter/?version=46#cb=f1&origin=https%3A%2F%2Fx"
             ok = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "",
-                                                              "phone_number_id": "", "event": ""})
+                                                              "phone_number_id": "", "event": "",
+                                                              "redirect_uri": dialog})
             self.assertEqual(((await ok.json())["numero"], ok.status), ("+39 391 115 7714", 200))
         await onb.close()
         calls = [(m, p) for m, p, *_ in self.graph]
         self.assertEqual(calls[:3], [("GET", "/v24.0/oauth/access_token"), ("GET", "/v24.0/debug_token"),
                                      ("GET", "/v24.0/999/phone_numbers")])
+        self.assertEqual(self.graph[0][2]["redirect_uri"], dialog)  # identico, frammento compreso
         self.assertEqual(self.graph[1][2], {"input_token": "token-cliente",
                                             "access_token": "1837905970796446|" + "s" * 32})
         self.assertEqual(self.registry.get(a).phone_number_id, "555555")
+
+    async def test_rejected_redirect_uri_falls_back(self):
+        a = await self.user("rossi")
+        onb = whatsapp_onboarding.Onboarding(self.registry, self.config, graph_url=str(self.meta.make_url("")))
+        self.addAsyncCleanup(onb.close)
+        await onb.onboard(a, "c", "999", "555555", "FINISH", "esempio.it", "https://sbagliato.facebook.com/")
+        exchanges = [g[2] for g in self.graph if g[1].endswith("oauth/access_token")]
+        self.assertEqual([e.get("redirect_uri") for e in exchanges], ["https://sbagliato.facebook.com/", None])
 
     async def test_dashboard(self):
         a = await self.user("rossi")
