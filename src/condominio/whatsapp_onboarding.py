@@ -7,7 +7,10 @@ portfolio e collega il numero, anche quello già usato nell'app WhatsApp Busines
 (coesistenza: inquadra il codice nell'app e accetta di condividere le chat).
 
 Alla fine la pagina manda al server il codice e gli ID ricevuti; il server, da server a server:
-1. scambia il codice con il token dell'integrazione (GET /oauth/access_token, con l'App Secret); se la
+1. scambia il codice con il token dell'integrazione (GET /oauth/access_token, con l'App Secret). Il codice
+   dato da FB.login è legato al redirect_uri che l'SDK ha messo nel dialogo OAuth (un indirizzo
+   staticxx.facebook.com/x/connect/xd_arbiter/... con parti variabili): la pagina lo legge dall'URL della
+   finestra che l'SDK apre e lo manda identico; se Meta lo rifiuta si riprova senza, come da documentazione. Se la
    pagina non ha ricevuto da Meta l'ID dell'account WhatsApp (il messaggio della finestra di Meta a volte
    non arriva), lo ricava dai permessi concessi al token (GET /debug_token, granular_scopes);
 2. legge il numero (ID, numero visualizzato, se è anche nell'app: is_on_biz_app);
@@ -117,12 +120,22 @@ class Onboarding:
                                   f"(ne risultano {len(ids)}): riprova scegliendone uno solo.")
         return ids[0]
 
+    async def _exchange(self, code: str, redirect_uri: str) -> dict:
+        """Codice -> token. Prima con il redirect_uri del dialogo (byte per byte), poi senza."""
+        c = self.config()
+        params = {"client_id": c["meta_app_id"], "client_secret": c["app_secret"], "code": code}
+        if redirect_uri:
+            try:
+                return await self._graph("GET", "oauth/access_token", params={**params, "redirect_uri": redirect_uri})
+            except OnboardingError as e:
+                log.warning("Scambio del codice con redirect_uri %s rifiutato (%s): riprovo senza", redirect_uri, e)
+        return await self._graph("GET", "oauth/access_token", params=params)
+
     async def onboard(self, user_id: int, code: str, waba_id: str, phone_number_id: str, event: str,
-                      host: str) -> dict:
+                      host: str, redirect_uri: str = "") -> dict:
         """I passi dopo Embedded Signup (vedi la docstring del modulo). Restituisce il riepilogo."""
         c = self.config()
-        data = await self._graph("GET", "oauth/access_token", params={
-            "client_id": c["meta_app_id"], "client_secret": c["app_secret"], "code": code})
+        data = await self._exchange(code, redirect_uri)
         token = data.get("access_token")
         if not token:
             raise OnboardingError("Meta non ha restituito il token dell'integrazione")
@@ -205,12 +218,17 @@ class Onboarding:
             return web.json_response({"error": "Collegamento incompleto: riprova."}, status=400)
         if self.missing():
             return web.json_response({"error": "Collegamento non configurato."}, status=503)
+        redirect_uri = str(d.get("redirect_uri") or "")
+        if redirect_uri and urlsplit(redirect_uri).scheme != "https":
+            redirect_uri = ""
+        log.info("Collegamento WhatsApp dell'amministratore %s: evento %s, redirect_uri del dialogo %s", user_id,
+                 d.get("event") or "nessuno", redirect_uri or "non letto")
         if not waba_id:
             log.warning("Collegamento WhatsApp dell'amministratore %s senza i dati della sessione di Meta "
                         "(evento: %s): ricavo l'account dal token", user_id, d.get("event") or "nessuno")
         try:
             result = await self.onboard(user_id, code, waba_id, phone_number_id, str(d.get("event") or ""),
-                                        request.host)
+                                        request.host, redirect_uri)
         except tenants.Conflitto as e:
             return web.json_response({"error": str(e)}, status=409)
         except OnboardingError as e:
@@ -283,7 +301,16 @@ finché non lo riattivi dal pannello.</p>
   'use strict';
   const S = JSON.parse(document.body.dataset.settings);
   const out = document.getElementById('out'), start = document.getElementById('start');
-  let session = null, code = null, sent = false, waitTimer = null;
+  let session = null, code = null, sent = false, waitTimer = null, dialogRedirect = '';
+  // Il codice di FB.login vale solo con il redirect_uri del dialogo OAuth che apre l'SDK: lo leggiamo dall'URL
+  const openWindow = window.open;
+  window.open = function (url) {
+    try {
+      const u = new URL(url, location.href);
+      if (/(^|\.)facebook\.com$/.test(u.hostname) && u.searchParams.get('redirect_uri')) dialogRedirect = u.searchParams.get('redirect_uri');
+    } catch (e) { /* non è il dialogo di Meta */ }
+    return openWindow.apply(window, arguments);
+  };
   function show(kind, text) { out.hidden = false; out.className = 'msg ' + kind; out.textContent = text; }
   window.fbAsyncInit = function () {
     FB.init({ appId: S.appId, autoLogAppEvents: true, xfbml: false, version: S.version });
@@ -309,7 +336,7 @@ finché non lo riattivi dal pannello.</p>
     show('wait', 'Collegamento in corso: non chiudere la pagina…');
     try {
       const res = await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ t: S.token, code: code, waba_id: s.waba_id || '', phone_number_id: s.phone_number_id || '', event: s.event || '' }) });
+        body: JSON.stringify({ t: S.token, code: code, waba_id: s.waba_id || '', phone_number_id: s.phone_number_id || '', event: s.event || '', redirect_uri: dialogRedirect }) });
       const d = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(d.error || ('Errore ' + res.status));
       let text = 'Fatto! Il numero ' + (d.numero || '') + (d.nome ? ' («' + d.nome + '»)' : '') + ' è collegato. ';
