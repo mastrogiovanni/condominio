@@ -547,6 +547,11 @@ class WhatsAppBusinessTest(DbCase):
             path = request.path.split("/", 2)[2]
             if path == "oauth/access_token":
                 return web.json_response({"access_token": "token-cliente", "token_type": "bearer"})
+            if path == "debug_token":
+                return web.json_response({"data": {"is_valid": True, "granular_scopes": [
+                    {"scope": "business_management"},
+                    {"scope": "whatsapp_business_management", "target_ids": ["999"]},
+                    {"scope": "whatsapp_business_messaging", "target_ids": ["999"]}]}})
             if path == "999/phone_numbers":
                 return web.json_response({"data": [{"id": "555555"}]})
             if path == "555555":
@@ -634,6 +639,26 @@ class WhatsAppBusinessTest(DbCase):
             self.assertEqual(((await ok.json())["numero"], ok.status), ("+39 391 115 7714", 200))
             again = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "999"})
             self.assertEqual(again.status, 403)  # il link vale una volta sola
+
+    async def test_onboarding_without_session_info(self):
+        """La finestra di Meta non ha mandato l'account: lo si ricava dai permessi del token."""
+        a = await self.user("rossi")
+        onb = whatsapp_onboarding.Onboarding(self.registry, self.config, graph_url=str(self.meta.make_url("")))
+        app = web.Application()
+        onb.routes(app)
+        async with TestClient(TestServer(app)) as client:
+            async with self.registry.pool.acquire() as conn:
+                token = await tenants.create_link(conn, a)
+            ok = await client.post("/whatsapp/collega", json={"t": token, "code": "c", "waba_id": "",
+                                                              "phone_number_id": "", "event": ""})
+            self.assertEqual(((await ok.json())["numero"], ok.status), ("+39 391 115 7714", 200))
+        await onb.close()
+        calls = [(m, p) for m, p, *_ in self.graph]
+        self.assertEqual(calls[:3], [("GET", "/v24.0/oauth/access_token"), ("GET", "/v24.0/debug_token"),
+                                     ("GET", "/v24.0/999/phone_numbers")])
+        self.assertEqual(self.graph[1][2], {"input_token": "token-cliente",
+                                            "access_token": "1837905970796446|" + "s" * 32})
+        self.assertEqual(self.registry.get(a).phone_number_id, "555555")
 
     async def test_dashboard(self):
         a = await self.user("rossi")
