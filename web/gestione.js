@@ -479,13 +479,29 @@ window.CONFIG_PAGES = (function () {
     return route;
   }
 
-  // --- WhatsApp Business: collegamento del numero e bot in pausa ------------------------------
+  // --- WhatsApp Business: collegamento del numero, link di attivazione e bot in pausa ----------
   function whatsapp(api, alive) {
     const body = h('div', 'card-body');
     api.page.replaceChildren(api.head('WhatsApp Business', 'Il tuo numero WhatsApp e le conversazioni in cui rispondi tu.'),
       add(h('div', 'card'), body));
     const button = (text, cls, onclick) => { const b = h('button', 'btn ' + cls, text); b.type = 'button'; b.addEventListener('click', onclick); return b; };
+    const field = (label, input, help) => {
+      const g = h('div', 'form-group');
+      g.style.marginBottom = '12px';
+      add(g, h('label', 'form-label', label), input, help ? h('p', 'pg-help', help) : null);
+      return g;
+    };
+    const input = (attrs) => Object.assign(h('input', 'form-control'), attrs);
+    const copy = async (text) => {
+      try { await navigator.clipboard.writeText(text); api.toast('Copiato negli appunti'); } catch (e) { api.toast('Copia non riuscita', true); }
+    };
+    const linkRow = (url, label) => {
+      const a = h('a', '', label || url);
+      a.href = url; a.target = '_blank'; a.rel = 'noopener';
+      return add(h('p', ''), a, ' ', button('Copia', 'btn-text btn-sm', () => copy(url)));
+    };
     let last = null, link = null;
+    const form = { numero: '', nome: '', metodo: 'sms' };   // non si perde a ogni aggiornamento
 
     async function collega(b) {
       b.disabled = true;
@@ -497,13 +513,77 @@ window.CONFIG_PAGES = (function () {
       last = null;
       await refresh();
     }
-    async function riattiva(numero, b) {
+    async function call(b, method, url, data, done) {
       b.disabled = true;
-      try { await api.request('DELETE', 'api/whatsapp/pausa/' + encodeURIComponent(numero)); } catch (e) { b.disabled = false; api.toast(e.message, true); return; }
+      try { await api.request(method, url, data); if (done) api.toast(done); } catch (e) { b.disabled = false; api.toast(e.message, true); return; }
       last = null;
       await refresh();
     }
-    function render(d) {
+    async function riattiva(numero, b) {
+      await call(b, 'DELETE', 'api/whatsapp/pausa/' + encodeURIComponent(numero));
+    }
+
+    function cellulareForm() {
+      const numero = input({ type: 'tel', value: form.numero, placeholder: '+39 333 1234567', autocomplete: 'tel' });
+      const nome = input({ type: 'text', value: form.nome, placeholder: 'Studio Rossi Amministrazioni', maxLength: 75 });
+      const metodo = h('select', 'form-control');
+      for (const [v, t] of [['sms', 'SMS'], ['voice', 'Chiamata vocale']]) { const o = h('option', '', t); o.value = v; metodo.append(o); }
+      metodo.value = form.metodo;
+      numero.addEventListener('input', () => { form.numero = numero.value; });
+      nome.addEventListener('input', () => { form.nome = nome.value; });
+      metodo.addEventListener('change', () => { form.metodo = metodo.value; });
+      const go = button('Invia il codice', 'btn-primary', (e) => {
+        if (!confirm(`Registrare ${numero.value} come numero WhatsApp dell'assistente?\n\nDa quel momento il numero funziona solo tramite l'assistente: NON potrai più usarlo nell'app WhatsApp del telefono. Se ora c'è WhatsApp su quel numero, eliminane prima l'account dall'app (Impostazioni → Account → Elimina account).`)) return;
+        call(e.target, 'POST', 'api/whatsapp/cellulare', { numero: numero.value, nome: nome.value, metodo: metodo.value }, 'Codice richiesto: controlla il telefono');
+      });
+      return [
+        h('p', '', 'I condomini scriveranno direttamente al tuo numero e l\'assistente risponderà da lì. Ti arriverà un codice di 6 cifre per confermare che il numero è tuo.'),
+        h('p', 'pg-notice', 'Il numero non deve essere usato su WhatsApp: dopo la registrazione funziona solo tramite l\'assistente. Meglio un numero dedicato (anche una SIM in più) che il tuo cellulare personale.'),
+        field('Numero di cellulare', numero, 'Con il prefisso internazionale. Deve poter ricevere SMS o chiamate.'),
+        field('Nome mostrato su WhatsApp', nome, 'Il nome dello studio, approvato da Meta: niente nomi generici né indirizzi web.'),
+        field('Codice via', metodo),
+        add(h('div', 'pg-actions'), go),
+      ];
+    }
+
+    function cellulare(d) {
+      const nodes = [];
+      const l = d.linea, r = d.registrazione;
+      if (l && l.proprio) {
+        nodes.push(h('h3', '', 'Il tuo numero'),
+          h('p', '', `${l.numero || ''} · i condomini scrivono qui e risponde l'assistente` + (l.collegata ? ` · collegato il ${dateTime(l.collegata)}` : '')));
+        if (!d.attivo) nodes.push(h('p', 'pg-notice', 'WhatsApp è spento: attivalo in Canali → WhatsApp.'));
+        nodes.push(add(h('div', 'pg-actions'), button('Scollega il numero', 'btn-light', (e) => {
+          if (confirm('Scollegare il numero? L\'assistente non risponderà più da lì e i tuoi condomini dovranno scrivere al numero comune.')) call(e.target, 'DELETE', 'api/whatsapp/cellulare', null, 'Numero scollegato');
+        })));
+        return nodes;
+      }
+      if (l) return [h('h3', '', 'Numero riservato'), h('p', '', `${l.numero || ''} · assegnato da chi amministra il sistema.`)];
+      nodes.push(h('h3', '', 'Usa un tuo numero'));
+      if (d.non_disponibile) { nodes.push(h('p', 'pg-notice', d.non_disponibile)); return nodes; }
+      if (!r || r.fallita) {
+        if (r && r.fallita) nodes.push(h('p', 'pg-notice', `Registrazione di ${r.numero} non riuscita (${r.stato})${r.errore ? ': ' + r.errore : ''}. Puoi riprovare.`));
+        return nodes.concat(cellulareForm());
+      }
+      nodes.push(h('p', '', `${r.numero} · «${r.nome}» · ${STATI_TWILIO[r.stato] || r.stato}`));
+      if (r.errore) nodes.push(h('p', 'pg-notice', r.errore));
+      if (r.attende_codice) {
+        const codice = input({ type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 8, placeholder: '123456' });
+        codice.classList.add('mono');
+        nodes.push(field(`Codice ricevuto ${r.metodo === 'voice' ? 'con la chiamata' : 'per SMS'}`, codice),
+          add(h('div', 'pg-actions'),
+            button('Conferma', 'btn-primary', (e) => call(e.target, 'POST', 'api/whatsapp/cellulare/codice', { codice: codice.value }, 'Codice accettato')),
+            button('Mandami un nuovo codice', 'btn-light', (e) => call(e.target, 'POST', 'api/whatsapp/cellulare', { numero: r.numero, nome: r.nome, metodo: r.metodo }, 'Nuovo codice richiesto')),
+            button('Annulla', 'btn-text', (e) => call(e.target, 'DELETE', 'api/whatsapp/cellulare'))));
+        nodes.push(h('p', 'pg-help', 'Il codice non arriva? Aspetta qualche minuto prima di chiederne un altro, oppure scegli la chiamata vocale.'));
+      } else {
+        nodes.push(h('p', '', 'Twilio e Meta stanno completando la registrazione: di solito bastano pochi minuti. Questa pagina si aggiorna da sola.'),
+          add(h('div', 'pg-actions'), button('Annulla', 'btn-text', (e) => call(e.target, 'DELETE', 'api/whatsapp/cellulare'))));
+      }
+      return nodes;
+    }
+
+    function metaBusiness(d) {
       const nodes = [];
       const l = d.linea;
       if (l && l.proprio) {
@@ -526,20 +606,44 @@ window.CONFIG_PAGES = (function () {
           nodes.push(add(h('p', 'pg-notice'), `Si è aperta una nuova scheda (se non la vedi, `, a, `). Il link vale ${link.minuti} minuti e una volta sola.`));
         } else if (link && link.error) nodes.push(h('p', 'pg-notice', link.error));
       }
-      nodes.push(h('h3', '', 'Conversazioni in cui rispondi tu'));
-      if (!d.pausa.length) nodes.push(h('p', '', 'Nessuna. Quando rispondi a un condomino dall\'app WhatsApp Business, l\'assistente smette di rispondergli finché non lo riattivi qui.'));
-      else {
-        const table = h('table', 'pg-table');
-        const head = table.createTHead().insertRow();
-        for (const t of ['Condomino', 'In pausa dal', '']) head.append(h('th', '', t));
-        const tb = table.createTBody();
-        for (const p of d.pausa) {
-          const r = tb.insertRow();
-          const cell = h('td');
-          cell.append(button('Riattiva l\'assistente', 'btn-light btn-sm', (e) => riattiva(p.numero, e.target)));
-          r.append(h('td', '', '+' + p.numero), h('td', '', dateTime(p.dal)), cell);
+      return nodes;
+    }
+
+    function attivazione(d) {
+      const a = d.attivazione;
+      if (!a) return [];
+      const nodes = [h('h3', '', 'Link per i condomini'),
+        h('p', '', `Manda questo link ai tuoi condomini (o mettilo nell'avviso in bacheca). Chi lo apre dal telefono e invia il messaggio «${a.testo}» a ${a.numero} viene aggiunto da solo ai numeri a cui risponde l'assistente: non devi copiarli a mano.`)];
+      if (a.join_link) {
+        nodes.push(h('p', 'pg-notice', `Numero di prova (Sandbox di Twilio): prima va inviato «${a.join}», poi il codice. La Sandbox va ripetuta dopo 3 giorni senza messaggi.`),
+          linkRow(a.join_link, `1. ${a.join}`), linkRow(a.link, `2. ${a.testo}`));
+      } else nodes.push(linkRow(a.link));
+      if (d.rispondi_a_tutti) nodes.push(h('p', 'pg-help', 'Ora l\'assistente risponde a chiunque scriva al tuo numero: il link serve solo a presentarsi.'));
+      nodes.push(add(h('div', 'pg-actions'), button('Nuovo codice', 'btn-light btn-sm', (e) => {
+        if (confirm('Creare un nuovo codice? Il link vecchio smette di funzionare; chi è già attivo resta attivo.')) call(e.target, 'POST', 'api/whatsapp/attivazione', null, 'Nuovo codice creato');
+      })));
+      return nodes;
+    }
+
+    function render(d) {
+      const nodes = d.fornitore === 'twilio' ? cellulare(d) : metaBusiness(d);
+      nodes.push(...attivazione(d));
+      if (d.fornitore !== 'twilio' || d.pausa.length) {
+        nodes.push(h('h3', '', 'Conversazioni in cui rispondi tu'));
+        if (!d.pausa.length) nodes.push(h('p', '', 'Nessuna. Quando rispondi a un condomino dall\'app WhatsApp Business, l\'assistente smette di rispondergli finché non lo riattivi qui.'));
+        else {
+          const table = h('table', 'pg-table');
+          const head = table.createTHead().insertRow();
+          for (const t of ['Condomino', 'In pausa dal', '']) head.append(h('th', '', t));
+          const tb = table.createTBody();
+          for (const p of d.pausa) {
+            const r = tb.insertRow();
+            const cell = h('td');
+            cell.append(button('Riattiva l\'assistente', 'btn-light btn-sm', (e) => riattiva(p.numero, e.target)));
+            r.append(h('td', '', '+' + p.numero), h('td', '', dateTime(p.dal)), cell);
+          }
+          nodes.push(table);
         }
-        nodes.push(table);
       }
       body.replaceChildren(...nodes);
     }
@@ -547,6 +651,8 @@ window.CONFIG_PAGES = (function () {
       const d = await api.request('GET', 'api/whatsapp');
       const key = JSON.stringify([d, link]);
       if (!alive() || key === last) return;
+      // Non si ridisegna mentre l'amministratore scrive il codice o il numero
+      if (last !== null && body.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
       last = key;
       render(d);
     }
@@ -554,6 +660,11 @@ window.CONFIG_PAGES = (function () {
     poll(alive, 10000, refresh);
     return () => {};
   }
+
+  const STATI_TWILIO = {
+    CREATING: 'in creazione', PENDING_VERIFICATION: 'in attesa del codice', VERIFYING: 'verifica del codice in corso',
+    TWILIO_REVIEW: 'controllo di Twilio in corso', ONLINE: 'attivo', OFFLINE: 'non attivo',
+  };
 
   const group = 'Attività';
   return [

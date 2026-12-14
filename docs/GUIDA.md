@@ -8,8 +8,9 @@ Ogni messaggio porta uno `user_id`, che è l'amministratore a cui è diretto:
 
 - **WhatsApp** – il collegamento lo configura l'admin. C'è un numero **comune**: è il numero di chi scrive a dire di
   chi è, tra quelli elencati dagli amministratori in "Numeri a cui rispondere". Un numero può essere di un solo
-  amministratore. In alternativa l'admin può **riservare** un Phone Number ID a un amministratore: allora tutto ciò
-  che arriva lì è suo.
+  amministratore. In alternativa un amministratore può avere un numero **riservato** (Phone Number ID di Meta, oppure
+  con Twilio il proprio cellulare registrato dal pannello): allora tutto ciò che arriva lì è suo. Chi scrive
+  «ATTIVA <codice>» (link del pannello dell'amministratore) viene aggiunto da solo ai suoi numeri.
 - **Telegram** – stessa regola: un bot comune (token dell'admin, conta l'ID di chi scrive) oppure un bot riservato
   (token dell'amministratore).
 - **Chat web** – lo dice l'indirizzo: `/c/<nome utente>/`. L'admin può scegliere chi risponde a `/`.
@@ -118,6 +119,8 @@ non può girare insieme a un altro stack con il suo Traefik sullo stesso compute
 
 Su WhatsApp il bot risponde **solo** ai numeri elencati da un amministratore. Chi non è in nessun elenco non riceve
 nulla e il suo testo non viene salvato: l'admin ne vede numero e nome nella pagina **Numeri** e può associarlo.
+Più semplice: l'amministratore manda ai condomini il suo link di attivazione (pannello → WhatsApp Business); chi lo
+apre e invia «ATTIVA <codice>» viene associato a lui.
 Vengono gestiti solo i messaggi di testo in chat private.
 
 Su Telegram vale lo stesso con il bot comune. Con un bot riservato, l'elenco vuoto significa "chiunque".
@@ -125,7 +128,7 @@ Su Telegram vale lo stesso con il bot comune. Con un bot riservato, l'elenco vuo
 > **Numero WhatsApp:** Baileys è un client non ufficiale e Meta ne vieta l'uso, quindi il numero può
 > essere sospeso. Per un uso stabile passa alla **WhatsApp Business Cloud API** ufficiale
 > (niente QR): configurazione del portale Meta e opt-in/STOP in
-> [docs/WHATSAPP.md](WHATSAPP.md).
+> [docs/WHATSAPP.md](WHATSAPP.md), oppure a **Twilio** ([docs/TWILIO.md](TWILIO.md)).
 
 ## Chat web
 

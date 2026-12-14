@@ -19,6 +19,10 @@ from condominio import pi_harness
 from condominio import tenants
 from condominio import trascrizioni
 from condominio import whatsapp_onboarding
+from condominio import bot_whatsapp
+from condominio import twilio_cellulare
+from condominio import whatsapp_twilio
+from condominio.whatsapp_consent import ConsentPolicy, ConsentStore
 from condominio.impostazioni import SISTEMA, UTENTE
 from condominio.store import Store
 
@@ -715,6 +719,157 @@ class WhatsAppBusinessTest(DbCase):
             self.assertFalse(await tenants.resume(conn, a, "39333"))
         await self.registry.refresh()
         self.assertFalse(self.registry.is_paused(a, "39333"))
+
+
+class TwilioTest(DbCase):
+    """Twilio: linee per fornitore, codice di attivazione dei condomini, cellulare dell'amministratore."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.calls = []
+        self.sender_status = "PENDING_VERIFICATION"
+
+        async def handler(request):
+            body = await request.json() if request.can_read_body else None
+            self.calls.append((request.method, request.path, body))
+            if request.path == "/v2/Channels/Senders" and request.method == "POST":
+                return web.json_response({"sid": "XE1", "status": "CREATING"}, status=201)
+            if request.path == "/v2/Channels/Senders/XE1" and request.method == "POST":
+                if body["configuration"]["verification_code"] != "123456":
+                    return web.json_response({"code": 63113, "message": "Verification failed"}, status=400)
+                return web.json_response({"sid": "XE1", "status": "VERIFYING"})
+            if request.path == "/v2/Channels/Senders/XE1" and request.method == "GET":
+                return web.json_response({"sid": "XE1", "status": self.sender_status})
+            if request.path == "/v2/Channels/Senders" and request.method == "GET":
+                return web.json_response({"senders": [{"sid": "XE1", "sender_id": "whatsapp:+393331112222",
+                                                       "status": "ONLINE"}], "meta": {}})
+            return web.json_response({}, status=204 if request.method == "DELETE" else 200)
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", handler)
+        self.twilio = TestServer(app)
+        await self.twilio.start_server()
+        self.addAsyncCleanup(self.twilio.close)
+        base = str(self.twilio.make_url(""))
+        self.client = whatsapp_twilio.TwilioClient(lambda: {"account_sid": "AC1", "auth_token": "t"},
+                                                   api_url=base, messaging_url=base)
+        self.addAsyncCleanup(self.client.close)
+        p = mock.patch.dict(os.environ, {"PUBLIC_HOST": "esempio.it"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    async def test_lines_belong_to_their_provider(self):
+        a = await self.user("rossi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333")
+        await self.system(WHATSAPP_PROVIDER="cloud", WHATSAPP_PHONE_NUMBER_ID="111111")
+        await self.line(a, "222222")
+        self.assertEqual(self.registry.whatsapp_line(self.registry.get(a)), "222222")
+        # Con Twilio la linea di Meta non vale: l'amministratore torna sul numero comune
+        await self.system(WHATSAPP_PROVIDER="twilio", TWILIO_WHATSAPP_NUMBER="+14155238886")
+        self.assertEqual(self.registry.whatsapp_line(self.registry.get(a)), "14155238886")
+        self.assertEqual(self.registry.whatsapp_route("39333", "14155238886")[0].id, a)
+        self.assertEqual(self.registry.whatsapp_lines(), {"14155238886"})
+        async with self.registry.pool.acquire() as conn:
+            self.assertIsNone(await tenants.get_line(conn, a))
+            with self.assertRaises(tenants.Conflitto):  # è il numero comune
+                await tenants.set_line(conn, a, "+1 415 523 8886")
+
+    async def test_activation_code(self):
+        a = await self.user("rossi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39333")
+        b = await self.user("bianchi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="39444")
+        await self.system(WHATSAPP_ENABLED="true", WHATSAPP_PROVIDER="twilio", TWILIO_WHATSAPP_NUMBER="+14155238886")
+        async with self.registry.pool.acquire() as conn:
+            code = await tenants.activation_code(conn, a)
+            self.assertEqual(await tenants.activation_code(conn, a), code)
+            self.assertEqual(await tenants.activation_owner(conn, code.lower()), a)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        consent = ConsentPolicy(ConsentStore(os.path.join(tmp.name, "c.json")), "off")
+        bus = mock.Mock(publish_inbound=mock.AsyncMock())
+        ch = bot_whatsapp.WhatsAppChannel(bus, self.registry, consent)
+        ch.provider = "twilio"
+        ch.bridge = mock.Mock(send=mock.AsyncMock(), status={"state": "open"}, line_ready=lambda line: True)
+
+        async def write(sender, text):
+            await ch.on_bridge_message({"id": "SM" + sender + text[-2:], "jid": sender, "sender": sender, "text": text,
+                                        "type": "text", "phone_number_id": "14155238886"})
+            return ch.bridge.send.await_args.args[1]
+
+        self.assertIn("Fatto", await write("39555", f"Attiva {code.lower()}"))
+        self.assertEqual(self.registry.whatsapp_route("39555", "14155238886"), (self.registry.get(a), True))
+        self.assertEqual(self.registry.get(a).get("WHATSAPP_ALLOWED_SENDERS"), "39333,39555")
+        self.assertEqual(await write("39555", f"ATTIVA {code}"), bot_whatsapp.MSG_ALREADY_ACTIVE)
+        self.assertEqual(await write("39444", f"ATTIVA {code}"), bot_whatsapp.MSG_TAKEN)  # già di Bianchi
+        self.assertEqual(self.registry.whatsapp_route("39444", "14155238886")[0].id, b)
+        bus.publish_inbound.assert_not_awaited()  # i codici non arrivano al modello
+        async with self.registry.pool.acquire() as conn:
+            new = await tenants.activation_code(conn, a, renew=True)
+            self.assertIsNone(await tenants.activation_owner(conn, code))
+        self.assertNotEqual(new, code)
+        self.assertEqual(await write("39666", f"ATTIVA {code}"), bot_whatsapp.MSG_BAD_CODE)
+
+    async def test_mobile_registration(self):
+        a = await self.user("rossi", WHATSAPP_ENABLED="true", WHATSAPP_ALLOWED_SENDERS="*")
+        b = await self.user("bianchi")
+        await self.system(WHATSAPP_ENABLED="true", WHATSAPP_PROVIDER="twilio", TWILIO_WHATSAPP_NUMBER="+14155238886")
+        pool = self.registry.pool
+        with self.assertRaises(tenants.Conflitto):
+            await twilio_cellulare.start(pool, self.client, a, "+14155238886", "Studio Rossi", "sms")
+        reg = await twilio_cellulare.start(pool, self.client, a, "333 111 2222", "Studio Rossi", "sms")
+        self.assertEqual((reg["numero"], reg["stato"]), ("+393331112222", "CREATING"))
+        self.assertEqual(self.calls[-1][2]["webhook"]["callback_url"], "https://esempio.it/whatsapp/twilio")
+        with self.assertRaises(tenants.Conflitto):  # lo stesso numero per un altro amministratore
+            await twilio_cellulare.start(pool, self.client, b, "+393331112222", "Studio Bianchi", "sms")
+        self.sender_status = "PENDING_VERIFICATION"
+        self.assertTrue((await twilio_cellulare.refresh(pool, self.client, a))["attende_codice"])
+        with self.assertRaises(twilio_cellulare.RegistrationError):
+            await twilio_cellulare.verify(pool, self.client, a, "000000")
+        self.sender_status = "TWILIO_REVIEW"
+        reg = await twilio_cellulare.verify(pool, self.client, a, "123 456")
+        self.assertEqual(reg["stato"], "TWILIO_REVIEW")
+        # Diventa ONLINE mentre il pannello è chiuso: lo attiva il servizio WhatsApp
+        self.sender_status = "ONLINE"
+        await twilio_cellulare.refresh_all(pool, self.client)
+        await self.registry.refresh()
+        t = self.registry.get(a)
+        self.assertEqual(self.registry.whatsapp_line(t), "393331112222")
+        self.assertEqual(self.registry.whatsapp_route("39999", "393331112222"), (t, True))
+        async with pool.acquire() as conn:
+            line = await tenants.get_line(conn, a)
+            self.assertIsNone(await tenants.twilio_registration(conn, a))
+        self.assertEqual((line["numero"], line["proprio"]), ("+393331112222", True))
+        await twilio_cellulare.cancel(pool, self.client, a)
+        self.assertIn(("DELETE", "/v2/Channels/Senders/XE1", None), self.calls)
+        await self.registry.refresh()
+        self.assertEqual(self.registry.whatsapp_line(self.registry.get(a)), "14155238886")
+
+    async def test_dashboard(self):
+        a = await self.user("rossi", WHATSAPP_ENABLED="true")
+        await self.system(WHATSAPP_ENABLED="true", WHATSAPP_PROVIDER="twilio", TWILIO_WHATSAPP_NUMBER="+14155238886",
+                          TWILIO_SANDBOX_KEYWORD="join vento-sole", TWILIO_ACCOUNT_SID="AC" + "1" * 32,
+                          TWILIO_AUTH_TOKEN="2" * 32)
+        dash = dashboard.Dashboard(self.registry, None, mock.AsyncMock(return_value={"linea": "+14155238886",
+                                                                                     "state": "open"}))
+        dash._twilio = self.client
+        c = TestClient(TestServer(dashboard.build_app(dash)))
+        await c.start_server()
+        self.addAsyncCleanup(c.close)
+        await c.post("/api/login", json={"username": "rossi", "password": "password-rossi"})
+        await c.post("/api/password", json={"vecchia": "password-rossi", "nuova": "nuova password"})
+        d = await (await c.get("/api/whatsapp")).json()
+        self.assertEqual((d["fornitore"], d["non_disponibile"], d["registrazione"]), ("twilio", None, None))
+        act = d["attivazione"]
+        self.assertEqual(act["join_link"], "https://wa.me/14155238886?text=join%20vento-sole")
+        self.assertEqual(act["link"], f"https://wa.me/14155238886?text=ATTIVA%20{act['codice']}")
+        self.assertIn(act["link"], (await (await c.get("/api/config")).json())["vars"]["WHATSAPP_ATTIVAZIONE"])
+        r = await c.post("/api/whatsapp/cellulare", json={"numero": "123", "nome": "Studio", "metodo": "sms"})
+        self.assertEqual(r.status, 400)
+        r = await c.post("/api/whatsapp/cellulare", json={"numero": "+39 333 111 2222", "nome": "Studio Rossi"})
+        self.assertEqual((await r.json())["registrazione"]["numero"], "+393331112222")
+        r = await c.post("/api/whatsapp/cellulare/codice", json={"codice": "123456"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual((await c.post("/api/whatsapp/attivazione")).status, 200)
+        self.assertNotEqual((await (await c.get("/api/whatsapp")).json())["attivazione"]["codice"], act["codice"])
+        self.assertEqual((await c.delete("/api/whatsapp/cellulare")).status, 200)
 
 
 if __name__ == "__main__":

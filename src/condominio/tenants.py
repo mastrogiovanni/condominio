@@ -6,6 +6,8 @@
                             dall'amministratore con Embedded Signup anche account, token e coesistenza
     gestione.whatsapp_link  link monouso per collegare il proprio WhatsApp Business (whatsapp_onboarding.py)
     gestione.whatsapp_pausa conversazioni in cui il bot tace: l'amministratore ha risposto dal telefono
+    gestione.whatsapp_attivazione   codice dell'amministratore: chi scrive "ATTIVA <codice>" diventa suo condomino
+    gestione.twilio_registrazione   cellulare dell'amministratore in registrazione come mittente Twilio
     gestione.numeri         numeri e ID di chi scrive sulle linee comuni -> user_id (uno solo)
     interventi.amministratori   gli account: il loro id è lo user_id (interventi/accounts.py)
 
@@ -85,6 +87,26 @@ CREATE TABLE IF NOT EXISTS gestione.whatsapp_link (
     scade      TIMESTAMPTZ NOT NULL
 );
 
+-- Fornitore della linea: 'cloud' (Phone Number ID di Meta) o 'twilio' (numero di telefono). Vale solo la linea
+-- del fornitore in uso: cambiando fornitore l'amministratore torna sul numero comune
+ALTER TABLE gestione.linee ADD COLUMN IF NOT EXISTS fornitore TEXT NOT NULL DEFAULT 'cloud';
+
+CREATE TABLE IF NOT EXISTS gestione.whatsapp_attivazione (
+    user_id BIGINT PRIMARY KEY REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    codice  TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS gestione.twilio_registrazione (
+    user_id    BIGINT PRIMARY KEY REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
+    sid        TEXT NOT NULL,
+    numero     TEXT NOT NULL UNIQUE,
+    nome       TEXT NOT NULL,
+    metodo     TEXT NOT NULL,
+    stato      TEXT NOT NULL,
+    errore     TEXT,
+    aggiornata TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS gestione.whatsapp_pausa (
     user_id BIGINT NOT NULL REFERENCES interventi.amministratori(id) ON DELETE CASCADE,
     numero  TEXT NOT NULL,
@@ -94,6 +116,20 @@ CREATE TABLE IF NOT EXISTS gestione.whatsapp_pausa (
 """
 
 LINK_MINUTES = 60     # validità del link per collegare WhatsApp Business
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # senza 0/O e 1/I: si legge anche a voce
+CODE_LENGTH = 6
+
+
+def line_kind(system: dict[str, str]) -> str:
+    """Il tipo di linea riservata del fornitore WhatsApp in uso."""
+    return "twilio" if system.get("WHATSAPP_PROVIDER") == "twilio" else "cloud"
+
+
+def common_line(system: dict[str, str]) -> str:
+    """La linea comune del fornitore in uso: Phone Number ID (Meta) o numero (Twilio, solo cifre)."""
+    if line_kind(system) == "twilio":
+        return re.sub(r"\D", "", system.get("TWILIO_WHATSAPP_NUMBER") or "")
+    return system.get("WHATSAPP_PHONE_NUMBER_ID") or ""
 
 
 class Conflitto(ValueError):
@@ -222,6 +258,10 @@ async def check_system(conn, values: dict[str, str]) -> None:
     line = values.get("WHATSAPP_PHONE_NUMBER_ID")
     if line and await conn.fetchval("SELECT 1 FROM gestione.linee WHERE phone_number_id = $1", line):
         raise Conflitto("WHATSAPP_PHONE_NUMBER_ID", "Questo numero è riservato a un amministratore")
+    number = re.sub(r"\D", "", values.get("TWILIO_WHATSAPP_NUMBER") or "")
+    if number and await conn.fetchval("SELECT 1 FROM gestione.linee WHERE phone_number_id = $1 UNION ALL "
+                                      "SELECT 1 FROM gestione.twilio_registrazione WHERE numero = $1", number):
+        raise Conflitto("TWILIO_WHATSAPP_NUMBER", "Questo numero è il cellulare di un amministratore")
 
 
 async def save_user(conn, user_id: int, values: dict[str, str]) -> None:
@@ -241,38 +281,50 @@ async def save_user(conn, user_id: int, values: dict[str, str]) -> None:
 
 
 async def set_line(conn, user_id: int, phone_number_id: str, *, waba_id: str | None = None,
-                   access_token: str | None = None, coexistence: bool = False, numero: str | None = None) -> None:
+                   access_token: str | None = None, coexistence: bool = False, numero: str | None = None,
+                   kind: str | None = None, linked: bool = False) -> None:
     """Numero WhatsApp riservato a un amministratore (vuoto = usa quello comune).
 
-    Con access_token è un numero collegato dall'amministratore (Embedded Signup): si usa il suo token.
-    Lo stesso numero senza access_token (l'admin salva la scheda dell'amministratore) lascia il collegamento com'è."""
+    Con access_token è un numero collegato dall'amministratore (Embedded Signup): si usa il suo token. Con
+    linked è il suo cellulare registrato su Twilio. Lo stesso numero senza access_token né linked (l'admin salva la
+    scheda dell'amministratore) lascia il collegamento com'è. `kind` (cloud o twilio): quello del fornitore in uso."""
+    system = load_system()
+    kind = kind or line_kind(system)
+    if kind == "twilio":
+        phone_number_id = re.sub(r"\D", "", phone_number_id or "")
     async with conn.transaction():
         await _lock(conn)
-        current = await conn.fetchval("SELECT phone_number_id FROM gestione.linee WHERE user_id = $1", user_id)
-        if phone_number_id and current == phone_number_id and access_token is None:
+        current = await conn.fetchrow("SELECT phone_number_id, fornitore FROM gestione.linee WHERE user_id = $1",
+                                      user_id)
+        if ((phone_number_id and current and tuple(current) == (phone_number_id, kind) and access_token is None
+                and not linked) or (not phone_number_id and current and current["fornitore"] != kind)):
+            # Stesso numero, oppure nessun numero per questo fornitore: la linea dell'altro fornitore resta
             await sync_numbers(conn, user_id)
             await notify(conn)
             return
         await conn.execute("DELETE FROM gestione.linee WHERE user_id = $1", user_id)
         if phone_number_id:
-            if load_system().get("WHATSAPP_PHONE_NUMBER_ID") == phone_number_id:
+            if common_line({**system, "WHATSAPP_PROVIDER": kind}) == phone_number_id:
                 raise Conflitto("phone_number_id", "È il numero comune: lascia vuoto per usarlo")
             try:
                 async with conn.transaction():
                     await conn.execute(
                         "INSERT INTO gestione.linee (user_id, phone_number_id, waba_id, access_token, coesistenza, "
-                        "numero, collegata) VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::text IS NULL THEN NULL "
-                        "ELSE now() END)", user_id, phone_number_id, waba_id, access_token, coexistence, numero)
+                        "numero, collegata, fornitore) VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::text IS NULL "
+                        "AND NOT $8 THEN NULL ELSE now() END, $7)", user_id, phone_number_id, waba_id, access_token,
+                        coexistence, numero, kind, linked)
             except asyncpg.UniqueViolationError:
                 raise Conflitto("phone_number_id", "Questo Phone Number ID è già di un altro amministratore") from None
         await sync_numbers(conn, user_id)
         await notify(conn)
 
 
-async def get_line(conn, user_id: int) -> dict | None:
-    """Il numero riservato dell'amministratore, senza il token."""
-    row = await conn.fetchrow("SELECT phone_number_id, waba_id, coesistenza, numero, collegata, "
-                              "access_token IS NOT NULL AS proprio FROM gestione.linee WHERE user_id = $1", user_id)
+async def get_line(conn, user_id: int, kind: str | None = None) -> dict | None:
+    """Il numero riservato dell'amministratore per il fornitore in uso, senza il token."""
+    row = await conn.fetchrow("SELECT phone_number_id, waba_id, coesistenza, numero, collegata, fornitore, "
+                              "(access_token IS NOT NULL OR (fornitore = 'twilio' AND collegata IS NOT NULL)) AS proprio "
+                              "FROM gestione.linee WHERE user_id = $1 AND fornitore = $2", user_id,
+                              kind or line_kind(load_system()))
     return dict(row) if row else None
 
 
@@ -300,6 +352,87 @@ async def link_owner(conn, token: str, *, consume: bool = False) -> int | None:
         f"{sql} WHERE token_hash = $1 AND scade > now() AND user_id IN "
         f"(SELECT id FROM interventi.amministratori WHERE attivo){' RETURNING user_id' if consume else ''}",
         _hash(token))
+
+
+# --- Codice di attivazione: "ATTIVA <codice>" su WhatsApp associa il numero all'amministratore ----------
+
+async def activation_code(conn, user_id: int, *, renew: bool = False) -> str:
+    """Il codice dell'amministratore (creato la prima volta; con renew uno nuovo: il vecchio non vale più)."""
+    if not renew and (code := await conn.fetchval(
+            "SELECT codice FROM gestione.whatsapp_attivazione WHERE user_id = $1", user_id)):
+        return code
+    while True:
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+        try:
+            async with conn.transaction():
+                await conn.execute("INSERT INTO gestione.whatsapp_attivazione VALUES ($1, $2) ON CONFLICT (user_id) "
+                                   "DO UPDATE SET codice = excluded.codice", user_id, code)
+            return code
+        except asyncpg.UniqueViolationError:
+            continue  # stesso codice di un altro: se ne estrae un altro
+
+
+async def activation_owner(conn, code: str) -> int | None:
+    return await conn.fetchval("SELECT user_id FROM gestione.whatsapp_attivazione WHERE codice = $1", code.upper())
+
+
+async def add_sender(conn, user_id: int, numero: str) -> bool:
+    """Aggiunge il numero ai "Numeri a cui rispondere". False se c'era già (o si risponde a tutti).
+    Conflitto se è già di un altro amministratore sulla linea comune."""
+    async with conn.transaction():
+        await _lock(conn)
+        values = await load_user(conn, user_id)
+        raw = (values.get("WHATSAPP_ALLOWED_SENDERS") or "").strip()
+        if raw == "*" or numero in phones(raw):
+            return False
+        values["WHATSAPP_ALLOWED_SENDERS"] = ",".join(items(raw) + [numero])
+        await conn.execute("INSERT INTO gestione.impostazioni (user_id, chiave, valore) VALUES ($1, $2, $3) "
+                           "ON CONFLICT (user_id, chiave) DO UPDATE SET valore = excluded.valore",
+                           user_id, "WHATSAPP_ALLOWED_SENDERS", values["WHATSAPP_ALLOWED_SENDERS"])
+        await sync_numbers(conn, user_id)
+        await notify(conn)
+    return True
+
+
+# --- Cellulare dell'amministratore come mittente Twilio (dashboard.py, whatsapp_twilio.py) -----------
+
+async def twilio_registration(conn, user_id: int) -> dict | None:
+    row = await conn.fetchrow("SELECT * FROM gestione.twilio_registrazione WHERE user_id = $1", user_id)
+    return dict(row) if row else None
+
+
+async def twilio_registrations(conn) -> list[dict]:
+    return [dict(r) for r in await conn.fetch("SELECT * FROM gestione.twilio_registrazione")]
+
+
+async def start_twilio_registration(conn, user_id: int, numero: str) -> None:
+    """Controlla che il numero sia libero prima di chiederlo a Twilio (Conflitto se non lo è)."""
+    async with conn.transaction():
+        await _lock(conn)
+        if numero == common_line({**load_system(), "WHATSAPP_PROVIDER": "twilio"}):
+            raise Conflitto("numero", "È il numero comune: non può essere anche il tuo")
+        if await conn.fetchval("SELECT 1 FROM gestione.linee WHERE phone_number_id = $1 AND user_id <> $2 UNION ALL "
+                               "SELECT 1 FROM gestione.twilio_registrazione WHERE numero = $1 AND user_id <> $2",
+                               numero, user_id):
+            raise Conflitto("numero", "Questo numero è già usato da un altro amministratore")
+
+
+async def save_twilio_registration(conn, user_id: int, **values) -> None:
+    """Crea o aggiorna la registrazione (sid, numero, nome, metodo, stato, errore)."""
+    current = await twilio_registration(conn, user_id) or {}
+    row = {k: values.get(k, current.get(k)) for k in ("sid", "numero", "nome", "metodo", "stato", "errore")}
+    try:
+        await conn.execute(
+            "INSERT INTO gestione.twilio_registrazione (user_id, sid, numero, nome, metodo, stato, errore) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (user_id) DO UPDATE SET sid = excluded.sid, "
+            "numero = excluded.numero, nome = excluded.nome, metodo = excluded.metodo, stato = excluded.stato, "
+            "errore = excluded.errore, aggiornata = now()", user_id, *row.values())
+    except asyncpg.UniqueViolationError:
+        raise Conflitto("numero", "Questo numero è già usato da un altro amministratore") from None
+
+
+async def delete_twilio_registration(conn, user_id: int) -> None:
+    await conn.execute("DELETE FROM gestione.twilio_registrazione WHERE user_id = $1", user_id)
 
 
 # --- Bot in pausa: l'amministratore risponde dal telefono ------------------------------------------
@@ -334,8 +467,8 @@ async def sync_numbers(conn, user_id: int, system: dict[str, str] | None = None)
     values = await load_user(conn, user_id)
     system = SISTEMA.load(load_system() if system is None else system)
     wanted: list[tuple[str, str, str]] = []
-    reserved = system["WHATSAPP_PROVIDER"] == "cloud" and await conn.fetchval(
-        "SELECT 1 FROM gestione.linee WHERE user_id = $1", user_id)
+    reserved = system["WHATSAPP_PROVIDER"] in ("cloud", "twilio") and await conn.fetchval(
+        "SELECT 1 FROM gestione.linee WHERE user_id = $1 AND fornitore = $2", user_id, line_kind(system))
     if flag(values.get("WHATSAPP_ENABLED")) and not reserved:
         wanted += [("whatsapp", n, "WHATSAPP_ALLOWED_SENDERS") for n in phones(values.get("WHATSAPP_ALLOWED_SENDERS"))]
     if flag(values.get("TELEGRAM_ENABLED")) and not values.get("BOT_API_KEY"):
@@ -440,7 +573,8 @@ class Registry:
                 "SELECT user_id, chiave, valore FROM gestione.impostazioni WHERE $1::text[] IS NULL OR chiave = ANY($1)",
                 None if self.keys is None else list(self.keys))
             lines = {r["user_id"]: r for r in await conn.fetch(
-                "SELECT user_id, phone_number_id, access_token, coesistenza FROM gestione.linee")}
+                "SELECT user_id, phone_number_id, access_token, coesistenza FROM gestione.linee WHERE fornitore = $1",
+                line_kind(system))}
             numbers = {(r["canale"], r["numero"]): r["user_id"] for r in await conn.fetch("SELECT * FROM gestione.numeri")}
             paused = {(r["user_id"], r["numero"]) for r in await conn.fetch(
                 "SELECT user_id, numero FROM gestione.whatsapp_pausa")}
@@ -505,10 +639,22 @@ class Registry:
     def whatsapp_cloud(self) -> bool:
         return self.system.get("WHATSAPP_PROVIDER") == "cloud"
 
+    @property
+    def whatsapp_twilio(self) -> bool:
+        return self.system.get("WHATSAPP_PROVIDER") == "twilio"
+
+    @property
+    def whatsapp_has_lines(self) -> bool:
+        """Fornitore con più linee (comune e riservate): Cloud API o Twilio. Con il QR ce n'è una sola."""
+        return self.whatsapp_cloud or self.whatsapp_twilio
+
+    def whatsapp_common(self) -> str:
+        return common_line(self.system)
+
     def whatsapp_line(self, tenant: Tenant | None) -> str:
-        """Phone Number ID da cui scrive l'amministratore: il suo, altrimenti quello comune."""
+        """Linea da cui scrive l'amministratore: la sua, altrimenti quella comune."""
         reserved = tenant.phone_number_id if tenant is not None else ""
-        return reserved or self.system.get("WHATSAPP_PHONE_NUMBER_ID") or ""
+        return reserved or self.whatsapp_common()
 
     def whatsapp_tokens(self) -> dict[str, str]:
         """Token dei numeri collegati dagli amministratori (gli altri usano quello dell'admin)."""
@@ -526,11 +672,11 @@ class Registry:
     def whatsapp_lines(self) -> set[str]:
         """Phone Number ID da accettare nel webhook."""
         ids = {t.phone_number_id for t in self.active() if t.phone_number_id}
-        return {i for i in ids | {self.system.get("WHATSAPP_PHONE_NUMBER_ID") or ""} if i}
+        return {i for i in ids | {self.whatsapp_common()} if i}
 
     def whatsapp_route(self, sender: str, phone_number_id: str | None) -> tuple[Tenant | None, bool]:
         """(amministratore, autorizzato) per un messaggio WhatsApp."""
-        if phone_number_id and phone_number_id != self.system.get("WHATSAPP_PHONE_NUMBER_ID"):
+        if phone_number_id and phone_number_id != self.whatsapp_common():
             tenant = next((t for t in self.active() if t.phone_number_id == phone_number_id), None)
             if tenant is None:
                 return None, False

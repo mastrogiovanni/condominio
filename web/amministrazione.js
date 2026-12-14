@@ -63,7 +63,7 @@ window.CONFIG_PAGES = (function () {
       act(() => A.request('PUT', `api/amministratori/${u.id}`, read(form)), async () => { A.toast('Salvato'); await amministratori(); });
     } }, el('div', { class: 'form-grid' },
       field('Nome e cognome *', 'nome', u.nome), field('Studio', 'studio', u.studio), field('E-mail', 'email', u.email), field('Telefono', 'telefono', u.telefono),
-      field('Phone Number ID riservato', 'phone_number_id', u.phone_number_id, { max: 20, help: 'Numero WhatsApp solo di questo amministratore, nello stesso account Meta. Vuoto = usa quello comune.' }),
+      field('Numero WhatsApp riservato', 'phone_number_id', u.phone_number_id, { max: 20, help: 'Numero WhatsApp solo di questo amministratore. Con Meta: il Phone Number ID, nello stesso account. Con Twilio: il numero con il prefisso, già mittente WhatsApp dell\'account (di solito lo registra l\'amministratore dal suo pannello). Vuoto = usa quello comune.' }),
       el('div', { class: 'form-group half' }, el('label', { class: 'form-label' }, attivo, ' Attivo'),
         el('p', { class: 'form-text', text: 'Se disattivato non entra più e il sistema non risponde ai suoi condomini.' }))),
     el('p', {}, el('button', { type: 'submit', class: 'btn btn-primary', text: 'Salva' })));

@@ -508,7 +508,8 @@ def build_app(admin: Admin) -> web.Application:
             "SELECT a.id, a.username, a.nome, a.studio, a.email, a.telefono, a.attivo, a.cambia_password, "
             "a.creato, a.ultimo_accesso, coalesce(l.phone_number_id, '') AS phone_number_id, "
             "(SELECT count(*) FROM gestione.numeri n WHERE n.user_id = a.id) AS numeri "
-            "FROM interventi.amministratori a LEFT JOIN gestione.linee l ON l.user_id = a.id ORDER BY a.nome")
+            "FROM interventi.amministratori a LEFT JOIN gestione.linee l ON l.user_id = a.id AND l.fornitore = $1 "
+            "ORDER BY a.nome", tenants.line_kind(tenants.load_system()))
         async with admin.db.acquire() as conn:
             owner = (await tenants.load_state(conn)).get(tenants.LEGACY_OWNER)
         host = os.getenv("PUBLIC_HOST", "")
@@ -525,9 +526,13 @@ def build_app(admin: Admin) -> web.Application:
     async def user_update(request):
         d = await body(request)
         who, attivo = person(d), d.get("attivo") is not False
-        line = text(d, "phone_number_id", "Phone Number ID", 20)
+        line = text(d, "phone_number_id", "Numero riservato", 20)
+        twilio = tenants.line_kind(tenants.load_system()) == "twilio"
+        if twilio:
+            line = re.sub(r"[\s+]", "", line)
         if line and not re.fullmatch(r"\d{6,20}", line):
-            raise Errore("Phone Number ID: solo cifre (non è il numero di telefono)")
+            raise Errore("Numero riservato: con Twilio il numero con il prefisso (es. +393331234567); con Meta il "
+                         "Phone Number ID, solo cifre")
         async with admin.db.acquire() as conn, conn.transaction():
             if not await conn.fetchval(
                     "UPDATE interventi.amministratori SET nome = $2, studio = $3, email = $4, telefono = $5, "

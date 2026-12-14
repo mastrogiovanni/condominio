@@ -230,7 +230,7 @@ async def dashboard_status(bus: Bus, store: Store, registry: Registry, user_id: 
     tg = await bus.get_status("telegram") or {}
     web = await bus.get_status("web") or {"state": "disabled"}
     wa_on = tenant is not None and tenant.flag("WHATSAPP_ENABLED")
-    line = (wa.get("lines") or {}).get(registry.whatsapp_line(tenant)) if registry.whatsapp_cloud else wa
+    line = (wa.get("lines") or {}).get(registry.whatsapp_line(tenant)) if registry.whatsapp_has_lines else wa
     line = line or {"state": wa.get("state")}
     bots = tg.get("bots") or {}
     bot = (bots.get(str(user_id)) or bots.get("0") or {"state": "disabled"}) \

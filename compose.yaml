@@ -9,7 +9,7 @@
 #   amministratori   http://127.0.0.1:${DASHBOARD_PORT:-8088}/  ognuno con il suo login
 #
 # Traefik pubblica su internet SOLO le chat web dei condomini: https://${PUBLIC_HOST}/ e
-# https://${PUBLIC_HOST}/c/<amministratore>/, il webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook e
+# https://${PUBLIC_HOST}/c/<amministratore>/, i webhook WhatsApp https://${PUBLIC_HOST}/whatsapp/webhook (Meta), /whatsapp/twilio (Twilio) e
 # le due dashboard della gestione interventi in https://${PUBLIC_HOST}/interventi/admin/ e
 # /interventi/amministratore/. L'interfaccia dell'admin e la dashboard degli amministratori restano su
 # questo computer (da un altro: tunnel SSH, vedi README); per pubblicare la dashboard degli
@@ -183,6 +183,7 @@ services:
       NATS_URL: nats://nats:4222
       WHATSAPP_REPLY_DELAY_MS: ${WHATSAPP_REPLY_DELAY_MS:-1500}
       WHATSAPP_WEBHOOK_PORT: "8082"
+      PUBLIC_HOST: ${PUBLIC_HOST:-} # firma dei webhook di Twilio e registrazione dei cellulari
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       admin:
@@ -199,10 +200,10 @@ services:
     security_opt:
       - no-new-privileges:true
     labels:
-      # Webhook della Cloud API (solo con WHATSAPP_PROVIDER=cloud): Meta vi invia i messaggi
-      # firmati con l'App Secret. Il resto dell'host resta alla chat web (priorità più alta qui).
+      # Webhook della Cloud API (WHATSAPP_PROVIDER=cloud, firmati con l'App Secret) e di Twilio
+      # (WHATSAPP_PROVIDER=twilio, firmati con l'Auth Token). Il resto dell'host resta alla chat web (priorità più alta qui).
       - "traefik.enable=true"
-      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:-localhost}`) && (Path(`/whatsapp/webhook`) || Path(`/whatsapp/collega`))"
+      - "traefik.http.routers.condominio-whatsapp.rule=Host(`${PUBLIC_HOST:-localhost}`) && (Path(`/whatsapp/webhook`) || Path(`/whatsapp/collega`) || Path(`/whatsapp/twilio`) || Path(`/whatsapp/twilio/stato`))"
       - "traefik.http.routers.condominio-whatsapp.priority=100"
       - "traefik.http.routers.condominio-whatsapp.entrypoints=websecure"
       - "traefik.http.routers.condominio-whatsapp.tls=true"
