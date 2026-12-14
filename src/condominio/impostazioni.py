@@ -87,7 +87,7 @@ SISTEMA_SECTIONS = [
                   "principale non risponde nessuno."},
      ]},
     {"id": "whatsapp", "group": "Canali", "title": "WhatsApp", "toggle": "WHATSAPP_ENABLED", "test": "whatsapp",
-     "test_if": {"WHATSAPP_PROVIDER": "cloud"},
+     "test_if": {"WHATSAPP_PROVIDER": ["cloud", "twilio"]},
      "subtitle": "Il collegamento a WhatsApp, uguale per tutti. Guida completa: docs/WHATSAPP.md.",
      "intro": "Qui si configura il collegamento. Ogni amministratore decide solo se usarlo e a quali numeri rispondere: "
               "è il numero di chi scrive a dire di quale amministratore è il messaggio.",
@@ -98,9 +98,38 @@ SISTEMA_SECTIONS = [
           "options": [
               ["cloud", "WhatsApp Business Platform", "Consigliato: Cloud API ufficiale di Meta. Serve un'app su "
                                                       "developers.facebook.com con il numero registrato."],
+              ["twilio", "Twilio", "API ufficiali tramite Twilio: basta un account Twilio. Ogni amministratore "
+                                   "può registrare il proprio cellulare con un codice SMS. Guida: docs/TWILIO.md."],
               ["baileys", "Collegamento con QR", "Non ufficiale: si inquadra un QR come per WhatsApp Web. "
                                                  "WhatsApp può sospendere il numero."],
           ]},
+         {"key": "TWILIO_ACCOUNT_SID", "label": "Account SID", "type": "text", "required": True,
+          "show_if": {"WHATSAPP_PROVIDER": "twilio"}, "pattern": r"^AC[0-9a-fA-F]{32}$",
+          "pattern_msg": "AC seguito da 32 caratteri esadecimali", "placeholder": "AC…",
+          "help": "Nella home della Console Twilio (Account Info)."},
+         {"key": "TWILIO_AUTH_TOKEN", "label": "Auth Token", "type": "secret", "required": True,
+          "show_if": {"WHATSAPP_PROVIDER": "twilio"}, "pattern": r"^[0-9a-fA-F]{32}$",
+          "pattern_msg": "32 caratteri esadecimali",
+          "help": "Accanto all'Account SID. Serve anche a verificare che i messaggi arrivino davvero da Twilio: "
+                  "una API Key non basta. Se lo rigeneri su Twilio, aggiornalo subito qui."},
+         {"key": "TWILIO_WHATSAPP_NUMBER", "label": "Numero WhatsApp comune", "type": "text",
+          "show_if": {"WHATSAPP_PROVIDER": "twilio"}, "pattern": r"^\+?\d{6,15}$",
+          "pattern_msg": "Con il prefisso internazionale, es. +393331234567", "placeholder": "+14155238886",
+          "help": "Il mittente WhatsApp dell'account (Messaging → Senders → WhatsApp senders), usato dagli "
+                  "amministratori che non registrano il proprio cellulare. Per le prove: +14155238886 (Sandbox)."},
+         {"key": "TWILIO_SANDBOX_KEYWORD", "label": "Parola della Sandbox", "type": "text",
+          "show_if": {"WHATSAPP_PROVIDER": "twilio"}, "placeholder": "join parola-parola",
+          "pattern": r"^(?i:join\s+)?[A-Za-z0-9-]{2,60}$", "pattern_msg": "La frase «join …» della Sandbox",
+          "help": "Solo se il numero comune è la Sandbox (Messaging → Try it out → Send a WhatsApp message). "
+                  "Ognuno deve prima inviarla al numero, e di nuovo dopo 3 giorni: va bene solo per le prove."},
+         {"key": "whatsapp.twilio", "type": "info", "label": "URL dei messaggi in arrivo (da inserire su Twilio)",
+          "template": "https://{PUBLIC_HOST}/whatsapp/twilio", "show_if": {"WHATSAPP_PROVIDER": "twilio"}},
+         {"key": "whatsapp.twilio_stato", "type": "info", "label": "URL della callback di stato",
+          "template": "https://{PUBLIC_HOST}/whatsapp/twilio/stato", "show_if": {"WHATSAPP_PROVIDER": "twilio"}},
+         {"key": "TWILIO_WABA_ID", "label": "ID dell'account WhatsApp Business", "type": "text", "advanced": True,
+          "show_if": {"WHATSAPP_PROVIDER": "twilio"}, "pattern": r"^\d{6,20}$", "pattern_msg": "Solo cifre",
+          "help": "Serve solo se l'account Twilio ha più account WhatsApp Business: quello in cui registrare i "
+                  "cellulari degli amministratori. Vuoto = quello collegato all'account."},
          {"key": "WHATSAPP_ACCESS_TOKEN", "label": "Token d'accesso permanente", "type": "secret",
           "show_if": {"WHATSAPP_PROVIDER": "cloud"},
           "help": "Token di un utente di sistema con il permesso whatsapp_business_messaging "
@@ -204,6 +233,8 @@ UTENTE_SECTIONS = [
      "fields": [
          {"key": "WHATSAPP_ENABLED", "type": "bool", "default": False, "label": "WhatsApp attivo"},
          {"key": "whatsapp.linea", "type": "info", "label": "Numero a cui scrivono i condomini", "text": "{WHATSAPP_LINEA}"},
+         {"key": "whatsapp.attivazione", "type": "info", "label": "Link di attivazione per i condomini",
+          "text": "{WHATSAPP_ATTIVAZIONE}"},
          {"key": "WHATSAPP_ALLOWED_SENDERS", "label": "Numeri a cui rispondere", "type": "list", "item": "phone",
           "placeholder": "393331234567, 393387654321",
           "help": "Con il prefisso internazionale, senza + né spazi, separati da virgola. Vuoto = non risponde a "
@@ -418,6 +449,13 @@ def _warn_sistema(values, context, errors, warn):
         warn("web", "Nessun canale comune attivo: i condomini potranno usare solo i bot Telegram degli amministratori.")
     if on("WHATSAPP_ENABLED") and values.get("WHATSAPP_PROVIDER") == "baileys":
         warn("whatsapp", "Il collegamento con QR non è ufficiale: WhatsApp può sospendere il numero.")
+    if on("WHATSAPP_ENABLED") and values.get("WHATSAPP_PROVIDER") == "twilio":
+        if values.get("TWILIO_SANDBOX_KEYWORD"):
+            warn("whatsapp", "Sandbox di Twilio: ogni condomino deve prima mandare la frase «join …» e ripeterla "
+                             "dopo 3 giorni. Va bene per le prove, non per il servizio.")
+        if not values.get("TWILIO_WHATSAPP_NUMBER"):
+            warn("whatsapp", "Nessun numero comune: risponderanno solo gli amministratori che registrano il proprio "
+                             "cellulare.")
 
 
 def _warn_utente(values, context, errors, warn):
@@ -568,9 +606,49 @@ async def _test_app(v: dict, version: str) -> str:
     return "; ".join(parts) + "."
 
 
+async def test_twilio(v: dict) -> str:
+    from condominio.whatsapp_twilio import SANDBOX_NUMBER, TwilioClient, TwilioError, digits
+    sid, token = v.get("TWILIO_ACCOUNT_SID", ""), v.get("TWILIO_AUTH_TOKEN", "")
+    if not (sid and token):
+        raise TestFailed("Servono Account SID e Auth Token.")
+    client = TwilioClient(lambda: {"account_sid": sid, "auth_token": token, "waba_id": v.get("TWILIO_WABA_ID")})
+    try:
+        try:
+            account = await client.account()
+        except TwilioError as e:
+            raise TestFailed("Twilio ha rifiutato le credenziali." if e.status in (401, 403, 404)
+                             else f"Twilio ha risposto: {e}.")
+        parts = [f"Account «{account.get('friendly_name')}» ({account.get('status')})"]
+        if account.get("type") == "Trial":
+            parts.append("account DI PROVA: si può scrivere solo ai numeri verificati e i messaggi hanno un prefisso; "
+                         "passa a un account a pagamento")
+        number = digits(v.get("TWILIO_WHATSAPP_NUMBER"))
+        if number == SANDBOX_NUMBER:
+            parts.append("numero comune: Sandbox" + ("" if v.get("TWILIO_SANDBOX_KEYWORD") else
+                                                     ", ma manca la parola della Sandbox"))
+        try:
+            senders = await client.senders()
+        except TwilioError as e:
+            parts.append(f"mittenti WhatsApp non letti ({e})")
+        else:
+            if number and number != SANDBOX_NUMBER:
+                s = senders.get(number)
+                parts.append(f"numero comune +{number} " + (
+                    f"«{(s.get('profile') or {}).get('name')}» nello stato {s.get('status')}" if s else
+                    "NON trovato tra i mittenti WhatsApp dell'account"))
+            parts.append(f"{len(senders)} mittenti WhatsApp nell'account" if senders else
+                         "nessun mittente WhatsApp: per registrare i cellulari degli amministratori serve prima "
+                         "il Self Sign-up di WhatsApp nella Console Twilio")
+        return "; ".join(parts) + "."
+    finally:
+        await client.close()
+
+
 async def test_whatsapp(v: dict) -> str:
+    if v.get("WHATSAPP_PROVIDER") == "twilio":
+        return await test_twilio(v)
     if v.get("WHATSAPP_PROVIDER") != "cloud":
-        raise TestFailed("La prova vale solo per la WhatsApp Business Platform: con il QR il collegamento si fa dopo l'avvio.")
+        raise TestFailed("La prova vale solo per la WhatsApp Business Platform e Twilio: con il QR il collegamento si fa dopo l'avvio.")
     version = v.get("WHATSAPP_API_VERSION") or "v24.0"
     common = bool(v.get("WHATSAPP_ACCESS_TOKEN")) and bool(re.fullmatch(r"\d+", v.get("WHATSAPP_PHONE_NUMBER_ID", "")))
     app = bool(v.get("META_APP_ID")) and bool(v.get("WHATSAPP_APP_SECRET"))

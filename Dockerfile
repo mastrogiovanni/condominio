@@ -26,6 +26,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --python 3.12
 # Codice comune a tutti i servizi
 COPY src/condominio/__init__.py src/condominio/config.py src/condominio/impostazioni.py src/condominio/tenants.py src/condominio/bus.py src/condominio/security.py src/condominio/
+# Twilio: prova dell'admin (impostazioni), cellulari degli amministratori (dashboard e bot WhatsApp)
+COPY src/condominio/whatsapp_twilio.py src/condominio/twilio_cellulare.py src/condominio/
 # Account degli amministratori e password, comuni a tutti (interventi/accounts.py)
 COPY src/condominio/interventi/__init__.py src/condominio/interventi/accounts.py src/condominio/interventi/auth.py \
      src/condominio/interventi/

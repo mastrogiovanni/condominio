@@ -12,7 +12,7 @@ import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
@@ -21,6 +21,7 @@ from condominio import impostazioni
 from condominio import pi_harness
 from condominio import tenants
 from condominio import trascrizioni
+from condominio import twilio_cellulare
 from condominio.config import flag
 from condominio.interventi import auth
 from condominio.trascrizioni import (CHAT_PREFIX, _chat_dir, chat_conversations, clear_identity, clear_messages, conversation,
@@ -182,6 +183,8 @@ class Dashboard:
         self.registry, self.pool, self.get_status, self.redis = registry, pool, get_status, redis_client
         self.throttle, self.throttle_ip = auth.Throttle(), auth.Throttle(max_failures=40)
         self.trust_proxy = flag(os.getenv("DASHBOARD_TRUST_PROXY"))
+        self._twilio = None
+        self._twilio_checked: dict[int, float] = {}
 
     @property
     def db(self):
@@ -258,7 +261,33 @@ class Dashboard:
         r = self.registry
         return {"telegram_comune": r.system_flag("TELEGRAM_ENABLED") and bool(r.system.get("BOT_API_KEY")),
                 "whatsapp_attivo": r.system_flag("WHATSAPP_ENABLED"),
-                "whatsapp_riservato": r.whatsapp_cloud and bool(tenant.phone_number_id)}
+                "whatsapp_riservato": r.whatsapp_has_lines and bool(tenant.phone_number_id)}
+
+    def twilio(self):
+        """Client REST di Twilio con le credenziali dell'admin di adesso."""
+        if self._twilio is None:
+            from condominio.whatsapp_twilio import TwilioClient
+            get = self.registry.system.get
+            self._twilio = TwilioClient(lambda: {"account_sid": get("TWILIO_ACCOUNT_SID"),
+                                                 "auth_token": get("TWILIO_AUTH_TOKEN"), "waba_id": get("TWILIO_WABA_ID")})
+        return self._twilio
+
+    async def activation(self, tenant, linea: str | None) -> dict | None:
+        """Link wa.me con "ATTIVA <codice>" per il numero a cui scrivono i condomini dell'amministratore; nella
+        Sandbox di Twilio anche il link con la frase "join …" da mandare prima."""
+        from condominio.whatsapp_twilio import sandbox_keyword
+        numero = re.sub(r"\D", "", linea or "")
+        if not numero:
+            return None
+        async with self.db.acquire() as conn:
+            code = await tenants.activation_code(conn, tenant.id)
+        out = {"numero": f"+{numero}", "codice": code, "testo": f"ATTIVA {code}",
+               "link": f"https://wa.me/{numero}?text={quote(f'ATTIVA {code}')}", "join": None, "join_link": None}
+        keyword = sandbox_keyword(self.registry.system.get("TWILIO_SANDBOX_KEYWORD"))
+        if self.registry.whatsapp_twilio and keyword and not tenant.phone_number_id:
+            out["join"] = f"join {keyword}"
+            out["join_link"] = f"https://wa.me/{numero}?text={quote(out['join'])}"
+        return out
 
 
 def _cookie(request) -> str | None:
@@ -380,9 +409,13 @@ def build_app(dash: Dashboard) -> web.Application:
         host = os.getenv("PUBLIC_HOST", "")
         main = dash.registry.system.get("WEBCHAT_DEFAULT_USER") == t.username
         line = (await dash.get_status(t.id)).get("linea")
+        activation = await dash.activation(t, line)
         return _json({"values": public, "secrets_set": secrets_set, "nome": t.nome, "vars": {
             "PUBLIC_HOST": host, "WEBCHAT_URL": f"https://{host}/" if main else f"https://{host}/c/{t.username}/",
-            "WHATSAPP_LINEA": line or "Lo comunica chi amministra il sistema"}, **result})
+            "WHATSAPP_LINEA": line or "Lo comunica chi amministra il sistema",
+            "WHATSAPP_ATTIVAZIONE": (activation["link"] + (" (prima: " + activation["join"] + ")" if activation["join"]
+                                                           else "") + " · dettagli in Attività → WhatsApp Business")
+            if activation else "Disponibile quando il numero WhatsApp è collegato"}, **result})
 
     async def config_check(request):
         return _json(schema.validate(await settings_values(request), dash.context(request[TENANT])))
@@ -494,25 +527,85 @@ def build_app(dash: Dashboard) -> web.Application:
     def whatsapp_ready() -> str | None:
         """Perché il collegamento non si può fare, o None se si può."""
         r = dash.registry
-        if not r.system_flag("WHATSAPP_ENABLED") or not r.whatsapp_cloud:
-            return "WhatsApp Business Platform non è attiva: chiedi a chi amministra il sistema."
+        if not r.system_flag("WHATSAPP_ENABLED") or not r.whatsapp_has_lines:
+            return "Il collegamento di un numero tuo non è attivo: chiedi a chi amministra il sistema (WhatsApp Business Platform o Twilio non è attiva)."
+        if r.whatsapp_twilio:
+            if not (r.system.get("TWILIO_ACCOUNT_SID") and r.system.get("TWILIO_AUTH_TOKEN")) or not os.getenv("PUBLIC_HOST"):
+                return "Il collegamento del tuo cellulare non è ancora configurato: chiedi a chi amministra il sistema."
+            return None
         if not (r.system.get("META_APP_ID") and r.system.get("META_ES_CONFIG_ID")) or not os.getenv("PUBLIC_HOST"):
             return "Il collegamento del tuo numero non è ancora configurato: chiedi a chi amministra il sistema."
         return None
 
+    async def twilio_registration(t):
+        """La registrazione del cellulare in corso, riletta da Twilio al massimo ogni 10 secondi."""
+        if not dash.registry.whatsapp_twilio:
+            return None
+        loop = asyncio.get_running_loop()
+        if loop.time() - dash._twilio_checked.get(t.id, 0) < 10:
+            return await twilio_cellulare.current(dash.db, t.id)
+        dash._twilio_checked[t.id] = loop.time()
+        try:
+            reg = await twilio_cellulare.refresh(dash.db, dash.twilio(), t.id)
+        except Exception as e:  # noqa: BLE001 - Twilio giù: si mostra l'ultimo stato noto
+            log.warning("Stato della registrazione Twilio non riletto: %s", e)
+            return await twilio_cellulare.current(dash.db, t.id)
+        if reg is None:
+            await dash.registry.refresh()
+        return reg
+
     async def whatsapp_api(request):
         t = request[TENANT]
+        registration = await twilio_registration(t)
+        t = dash.registry.get(t.id) or t  # appena attivato il cellulare la linea cambia
         async with dash.db.acquire() as conn:
             line = await tenants.get_line(conn, t.id)
             paused = await tenants.paused(conn, t.id)
         status = dash.get_status(t.id)
         if inspect.isawaitable(status):
             status = await status
-        return _json({"non_disponibile": whatsapp_ready(), "attivo": t.flag("WHATSAPP_ENABLED"),
+        provider = dash.registry.system.get("WHATSAPP_PROVIDER") if dash.registry.system_flag("WHATSAPP_ENABLED") else ""
+        return _json({"non_disponibile": whatsapp_ready(), "attivo": t.flag("WHATSAPP_ENABLED"), "fornitore": provider,
                       "linea": line and {"numero": line["numero"] or status.get("linea"),
                                          "coesistenza": line["coesistenza"], "proprio": line["proprio"],
                                          "collegata": line["collegata"], "stato": status.get("state")},
+                      "registrazione": registration, "attivazione": await dash.activation(t, status.get("linea")),
+                      "rispondi_a_tutti": t.get("WHATSAPP_ALLOWED_SENDERS").strip() == "*",
                       "pausa": paused})
+
+    async def twilio_call(request, coro):
+        reason = whatsapp_ready()
+        if reason or not dash.registry.whatsapp_twilio:
+            return web.json_response({"error": reason or "Twilio non è in uso."}, status=409)
+        try:
+            result = await coro
+        except twilio_cellulare.RegistrationError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except tenants.Conflitto as e:
+            return web.json_response({"error": str(e)}, status=409)
+        dash._twilio_checked.pop(request[TENANT].id, None)
+        await dash.registry.refresh()
+        return _json({"ok": True, "registrazione": result})
+
+    async def twilio_start(request):
+        d = await json_body(request)
+        return await twilio_call(request, twilio_cellulare.start(
+            dash.db, dash.twilio(), request[TENANT].id, str(d.get("numero") or ""), str(d.get("nome") or ""),
+            str(d.get("metodo") or "sms")))
+
+    async def twilio_verify(request):
+        d = await json_body(request)
+        return await twilio_call(request, twilio_cellulare.verify(dash.db, dash.twilio(), request[TENANT].id,
+                                                                  str(d.get("codice") or "")))
+
+    async def twilio_cancel(request):
+        return await twilio_call(request, twilio_cellulare.cancel(dash.db, dash.twilio(), request[TENANT].id))
+
+    async def activation_renew(request):
+        async with dash.db.acquire() as conn:
+            await tenants.activation_code(conn, request[TENANT].id, renew=True)
+        log.info("Nuovo codice di attivazione WhatsApp per l'amministratore %s", request[TENANT].id)
+        return _json({"ok": True})
 
     async def whatsapp_link(request):
         reason = whatsapp_ready()
@@ -598,6 +691,10 @@ def build_app(dash: Dashboard) -> web.Application:
     app.router.add_get("/api/whatsapp", whatsapp_api)
     app.router.add_post("/api/whatsapp/collega", whatsapp_link)
     app.router.add_delete("/api/whatsapp/pausa/{numero}", whatsapp_resume)
+    app.router.add_post("/api/whatsapp/cellulare", twilio_start)
+    app.router.add_post("/api/whatsapp/cellulare/codice", twilio_verify)
+    app.router.add_delete("/api/whatsapp/cellulare", twilio_cancel)
+    app.router.add_post("/api/whatsapp/attivazione", activation_renew)
     app.router.add_get("/api/documents", documents_api)
     app.router.add_get("/api/documents/{uuid}", document_api)
     app.router.add_get("/api/documents/{uuid}/originale", document_original)

@@ -2,6 +2,8 @@
 
 Il canale WhatsApp può usare la **WhatsApp Business Platform** ufficiale 
 al posto del client non ufficiale Baileys (`baileys`, default storico, a rischio sospensione).
+In alternativa c'è **Twilio** (`WHATSAPP_PROVIDER=twilio`): vedi [TWILIO.md](TWILIO.md). Opt-in e STOP
+(sezione 3) valgono per tutti i fornitori.
 
 Il bot invia **solo risposte di servizio**: scrive sempre in risposta a un messaggio del condomino,
 entro la *finestra di assistenza* di 24 ore che ogni messaggio dell'utente apre (o rinnova). Non servono

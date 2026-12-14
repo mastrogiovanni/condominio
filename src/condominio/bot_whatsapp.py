@@ -3,8 +3,13 @@
 Il collegamento è dell'admin (impostazioni di sistema nel database), due fornitori:
 - "cloud":   WhatsApp Business Platform, la Cloud API ufficiale di Meta (whatsapp_cloud.py): webhook
              HTTPS pubblicato da Traefik su https://PUBLIC_HOST/whatsapp/webhook. Vedi docs/WHATSAPP.md.
+- "twilio":  API ufficiali tramite Twilio (whatsapp_twilio.py): webhook https://PUBLIC_HOST/whatsapp/twilio.
+             Il cellulare di un amministratore può diventare la sua linea (twilio_cellulare.py). Vedi docs/TWILIO.md.
 - "baileys": ponte non ufficiale whatsapp-bridge/bridge.js via whatsapp.py, collegato con il QR come
              dispositivo di un numero esistente (una sola linea, comune a tutti).
+
+Chi scrive "ATTIVA <codice>" (link wa.me del pannello dell'amministratore) viene aggiunto ai suoi "Numeri a cui
+rispondere": l'amministratore non deve copiare a mano i numeri dei condomini.
 
 Ogni amministratore decide solo se usarlo e a quali numeri rispondere. Di chi è un messaggio lo dicono
 la linea a cui è arrivato e il numero di chi scrive (tenants.Registry.whatsapp_route).
@@ -26,6 +31,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 
 from condominio import PROJECT_DIR
 from condominio.config import setup_logging
@@ -45,6 +51,19 @@ WHATSAPP_AUTH_DIR = os.path.abspath(os.getenv("WHATSAPP_AUTH_DIR", os.path.join(
 WHATSAPP_DATA_DIR = os.path.abspath(os.getenv("WHATSAPP_DATA_DIR", WHATSAPP_AUTH_DIR))
 
 MSG_TEXT_ONLY = "Posso leggere solo messaggi di testo: scrivi la tua domanda, per favore."
+ACTIVATION = re.compile(r"\s*\*?attiva\*?\s+([A-Za-z0-9]{6})\s*[.!]?\s*", re.I)
+ACTIVATION_TRIES = 5          # codici sbagliati per numero...
+ACTIVATION_WINDOW = 3600      # ...in un'ora
+MSG_ACTIVATED = ("Fatto! Da ora l'assistente di {nome} risponde ai tuoi messaggi su questo numero. "
+                 "Scrivi pure la tua domanda.")
+MSG_ALREADY_ACTIVE = "Il tuo numero è già attivo: scrivi pure la tua domanda."
+MSG_ACTIVATED_OFF = ("Il tuo numero è registrato. L'assistente di {nome} non è ancora attivo su WhatsApp: "
+                     "ti risponderà appena lo sarà.")
+MSG_BAD_CODE = "Codice non valido: controlla il link che ti ha mandato l'amministratore."
+MSG_TOO_MANY = "Troppi codici sbagliati: riprova più tardi."
+MSG_WRONG_LINE = "Questo codice va inviato a un altro numero: usa il link che ti ha mandato l'amministratore."
+MSG_TAKEN = ("Il tuo numero risulta già associato a un altro amministratore: chiedi al tuo amministratore di "
+             "aggiungerlo a mano.")
 
 
 def chat_key(jid: str) -> str:
@@ -93,6 +112,27 @@ def make_cloud(on_message, registry: Registry, on_echo=None):
     return cloud
 
 
+def twilio_config(registry: Registry) -> dict:
+    from condominio.whatsapp_twilio import sandbox_keyword
+    get = registry.system.get
+    return {"account_sid": get("TWILIO_ACCOUNT_SID"), "auth_token": get("TWILIO_AUTH_TOKEN"),
+            "waba_id": get("TWILIO_WABA_ID"), "phone_number_ids": registry.whatsapp_lines(),
+            "common": registry.whatsapp_common(), "sandbox": sandbox_keyword(get("TWILIO_SANDBOX_KEYWORD"))}
+
+
+def make_twilio(on_message, registry: Registry):
+    from condominio import twilio_cellulare
+    from condominio.whatsapp_twilio import WhatsAppTwilio
+
+    async def on_check(client):
+        if registry.pool is not None:
+            await twilio_cellulare.refresh_all(registry.pool, client)
+            await registry.refresh()
+
+    return WhatsAppTwilio(on_message, lambda: twilio_config(registry),
+                          port=int(os.getenv("WHATSAPP_WEBHOOK_PORT", "8082")), on_check=on_check)
+
+
 def make_baileys(on_message, bridge_dir: str = BRIDGE_DIR, auth_dir: str = WHATSAPP_AUTH_DIR):
     from condominio.whatsapp import WhatsAppBridge
     return WhatsAppBridge(bridge_dir, auth_dir, on_message)
@@ -109,6 +149,12 @@ class WhatsAppChannel(Channel):
         self._bridge_task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
+        self._bad_codes: dict[str, list[float]] = {}
+
+    @property
+    def multi_line(self) -> bool:
+        """Fornitore con più linee, ognuna con il suo stato (Cloud API, Twilio)."""
+        return self.provider in ("cloud", "twilio")
 
     def status(self) -> dict:
         if self.bridge is None:
@@ -117,7 +163,7 @@ class WhatsAppChannel(Channel):
 
     def ready(self) -> bool:
         # Con più numeri si guarda quello di ogni risposta (deliver); qui basta che WhatsApp sia acceso
-        return self.bridge is not None and (self.provider == "cloud" or self.bridge.status["state"] == "open")
+        return self.bridge is not None and (self.multi_line or self.bridge.status["state"] == "open")
 
     # --- Impostazioni -----------------------------------------------------------------
 
@@ -131,15 +177,19 @@ class WhatsAppChannel(Channel):
         self.consent.configure(get("WHATSAPP_OPTIN") or "notice", get("WHATSAPP_OPTIN_NOTICE"), get("WHATSAPP_OPTIN_REQUEST"))
         wanted = self.wanted()
         if wanted == self.provider:
-            if self.provider == "cloud":
+            if self.multi_line:
                 self.bridge.changed()
             return
         await self._close_bridge()
         if wanted:
             log.info("Collegamento WhatsApp: %s", wanted)
             self.provider = wanted
-            self.bridge = make_cloud(self.on_bridge_message, self.registry, self.on_echo) if wanted == "cloud" \
-                else make_baileys(self.on_bridge_message)
+            if wanted == "cloud":
+                self.bridge = make_cloud(self.on_bridge_message, self.registry, self.on_echo)
+            elif wanted == "twilio":
+                self.bridge = make_twilio(self.on_bridge_message, self.registry)
+            else:
+                self.bridge = make_baileys(self.on_bridge_message)
             self._bridge_task = asyncio.create_task(self.bridge.run())
             self._bridge_task.add_done_callback(self._bridge_ended)
 
@@ -157,8 +207,8 @@ class WhatsAppChannel(Channel):
         self.bridge, self.provider = None, ""
 
     def line(self, user_id: int | None) -> str:
-        """Phone Number ID da cui rispondere per l'amministratore (vuoto con il QR)."""
-        return self.registry.whatsapp_line(self.registry.get(user_id)) if self.provider == "cloud" else ""
+        """Linea da cui rispondere per l'amministratore: Phone Number ID o numero Twilio (vuoto con il QR)."""
+        return self.registry.whatsapp_line(self.registry.get(user_id)) if self.multi_line else ""
 
     def _background(self, coro):
         task = asyncio.create_task(coro)
@@ -195,9 +245,50 @@ class WhatsAppChannel(Channel):
                 id=f"whatsapp:{numero}:{echo['id']}", reply_to=make_reply_to("whatsapp", numero),
                 chat_id=chat_key(numero), text=echo["text"], sender=numero, user_id=tenant.id, mode="echo"))
 
+    async def activate(self, event: dict, code: str):
+        """"ATTIVA <codice>": il numero di chi scrive va tra quelli a cui l'amministratore risponde."""
+        sender, line = event.get("sender") or "", event.get("phone_number_id") or ""
+        now = time.monotonic()
+        tries = [t for t in self._bad_codes.get(sender, []) if now - t < ACTIVATION_WINDOW]
+        self._bad_codes[sender] = tries
+        if len(tries) >= ACTIVATION_TRIES:
+            await self._reply_now(event["jid"], MSG_TOO_MANY, line)
+            return
+        user_id = None
+        if self.registry.pool is not None:
+            async with self.registry.pool.acquire() as conn:
+                user_id = await tenants.activation_owner(conn, code)
+        tenant = self.registry.get(user_id) if user_id else None
+        if tenant is None:
+            tries.append(now)
+            log.warning("Codice di attivazione errato da %s", sender)
+            await self._reply_now(event["jid"], MSG_BAD_CODE, line)
+            return
+        if self.multi_line and line != self.registry.whatsapp_line(tenant):
+            await self._reply_now(event["jid"], MSG_WRONG_LINE, line)
+            return
+        nome = tenant.nome or "dell'amministratore"
+        try:
+            async with self.registry.pool.acquire() as conn:
+                added = await tenants.add_sender(conn, tenant.id, sender)
+        except tenants.Conflitto:
+            log.warning("Attivazione di %s per l'amministratore %s: numero già di un altro", sender, tenant.id)
+            await self._reply_now(event["jid"], MSG_TAKEN, line)
+            return
+        await self.registry.refresh()  # subito: il prossimo messaggio va già all'amministratore
+        log.info("Numero %s attivato con il codice dell'amministratore %s", sender, tenant.id)
+        if not tenant.flag("WHATSAPP_ENABLED"):
+            text = MSG_ACTIVATED_OFF.format(nome=nome)
+        else:
+            text = MSG_ACTIVATED.format(nome=nome) if added else MSG_ALREADY_ACTIVE
+        await self._reply_now(event["jid"], text, line)
+
     async def on_bridge_message(self, event: dict):
-        inbound = to_inbound(event, self.registry)
         line = event.get("phone_number_id") or ""
+        if event.get("text") and (m := ACTIVATION.fullmatch(event["text"])):
+            await self.activate(event, m.group(1).upper())
+            return
+        inbound = to_inbound(event, self.registry)
         if inbound.allowed and self.registry.is_paused(inbound.user_id, inbound.sender):
             # Risponde l'amministratore: niente consenso, spunte né risposte; il testo va solo nell'archivio
             if inbound.text:
@@ -248,7 +339,7 @@ class WhatsAppChannel(Channel):
         if self.registry.is_paused(tenant.id, out.address.split("@")[0]):
             raise PermanentDeliveryError("bot in pausa: risponde l'amministratore dal telefono")
         line = self.line(tenant.id)
-        if self.provider == "cloud" and not self.bridge.line_ready(line):
+        if self.multi_line and not self.bridge.line_ready(line):
             raise NotReady(f"numero WhatsApp {line or '(non impostato)'} non pronto")
         try:
             await self.bridge.send(out.address, to_whatsapp_markdown(out.text), line)
@@ -271,7 +362,8 @@ class WhatsAppChannel(Channel):
 KEYS = {"WHATSAPP_ENABLED", "WHATSAPP_ALLOWED_SENDERS", "WHATSAPP_PROVIDER", "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN", "WHATSAPP_API_VERSION",
         "WHATSAPP_TYPING_INDICATOR", "WHATSAPP_OPTIN", "WHATSAPP_OPTIN_NOTICE", "WHATSAPP_OPTIN_REQUEST",
-        "META_APP_ID", "META_ES_CONFIG_ID"}
+        "META_APP_ID", "META_ES_CONFIG_ID", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_WHATSAPP_NUMBER",
+        "TWILIO_SANDBOX_KEYWORD", "TWILIO_WABA_ID"}
 
 
 def main():
