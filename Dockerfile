@@ -8,7 +8,7 @@
 #   interventi gestione interventi per gli amministratori di condominio (due dashboard, due porte)
 # Tutte partono dalla stessa base (Node + Python con uv): i livelli comuni sono condivisi.
 
-FROM node:22-bookworm-slim AS base
+FROM node:25-bookworm-slim AS base
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 # Certificati delle CA di sistema: la slim non li ha e aiohttp (Cloud API di Meta su
 # graph.facebook.com) usa il deposito di sistema, a differenza di Node e httpx che hanno il proprio
